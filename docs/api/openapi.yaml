@@ -122,7 +122,7 @@ paths:
   /api/dashboard/{user_id}:
     get:
       tags: [Citizen Dashboard]
-      summary: Screen 1 — My Data Footprint summary, deterministic Privacy Health Score, and fiduciary cards
+      summary: Screen 1 — My Data Footprint summary, deterministic Illustrative Privacy Exposure Index, and fiduciary cards
       security: [{ citizenCookieAuth: [] }, { citizenBearerAuth: [] }]
       parameters:
         - $ref: "#/components/parameters/UserIdPath"
@@ -415,13 +415,13 @@ paths:
   /api/audit/verify-chain/{user_id}:
     get:
       tags: [Audit & Exports]
-      summary: Screen 4 — Verify per-user SHA-256 hash-chain continuity across all user audit_events
+      summary: Screen 4 — Verify per-user SHA-256 hash-chain continuity and signed hash-root anchor
       security: [{ citizenCookieAuth: [] }, { citizenBearerAuth: [] }]
       parameters:
         - $ref: "#/components/parameters/UserIdPath"
       responses:
         "200":
-          description: Per-user hash-chain verification report
+          description: Per-user hash-chain & anchor verification report
           content:
             application/json:
               schema:
@@ -429,11 +429,34 @@ paths:
         "403":
           $ref: "#/components/responses/ForbiddenError"
 
+  /api/audit/roots/{user_id}:
+    get:
+      tags: [Audit & Exports]
+      summary: Retrieve independently anchored signed hash-root checkpoints for a citizen
+      security: [{ citizenCookieAuth: [] }, { citizenBearerAuth: [] }]
+      parameters:
+        - $ref: "#/components/parameters/UserIdPath"
+      responses:
+        "200":
+          description: List of signed audit_hash_roots checkpoints
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  roots:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/AuditHashRoot"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+
   /api/webhooks/fiduciary-ack:
     post:
       tags: [Webhooks & Simulators]
-      summary: Signed callback endpoint receiving fiduciary simulator ACK receipts
+      summary: Signed callback endpoint receiving fiduciary simulator ACK receipts (verified via inbound kid)
       parameters:
+        - $ref: "#/components/parameters/WebhookKeyIdHeader"
         - $ref: "#/components/parameters/WebhookSignatureHeader"
         - $ref: "#/components/parameters/WebhookIdHeader"
         - $ref: "#/components/parameters/IdempotencyKeyHeader"
@@ -464,6 +487,7 @@ paths:
           schema:
             type: string
             enum: [reliance, best, tata]
+        - $ref: "#/components/parameters/WebhookKeyIdHeader"
         - $ref: "#/components/parameters/WebhookSignatureHeader"
         - $ref: "#/components/parameters/WebhookIdHeader"
         - $ref: "#/components/parameters/IdempotencyKeyHeader"
@@ -612,10 +636,64 @@ paths:
         "403":
           $ref: "#/components/responses/ForbiddenError"
 
+  /api/admin/webhooks/keys/rotate:
+    post:
+      tags: [Admin Console (Supporting)]
+      summary: Rotate directional webhook key (provisions ACTIVE kid and moves prior kid to VERIFY_ONLY_GRACE)
+      description: Allowed roles — ADMIN only.
+      security: [{ adminCookieAuth: [] }, { adminBearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [fiduciary_slug, direction, new_kid]
+              properties:
+                fiduciary_slug: { type: string, enum: [reliance, best, tata] }
+                direction: { type: string, enum: [OUTBOUND, INBOUND] }
+                new_kid: { type: string, maxLength: 48 }
+      responses:
+        "200":
+          description: Key rotated cleanly
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+
+  /api/admin/webhooks/keys/{kid}/revoke:
+    post:
+      tags: [Admin Console (Supporting)]
+      summary: Emergency revoke a webhook key ID (zero grace window) and pause affected tenant outbox
+      description: Allowed roles — ADMIN only.
+      security: [{ adminCookieAuth: [] }, { adminBearerAuth: [] }]
+      parameters:
+        - name: kid
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [revocation_reason]
+              properties:
+                revocation_reason: { type: string, maxLength: 120 }
+      responses:
+        "200":
+          description: Key immediately revoked and outbox deliveries quarantined
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+
   /api/admin/demo/reset:
     post:
       tags: [Admin Console (Supporting)]
-      summary: ADMIN-only non-production reset restoring seeded 72/100 demo state (requires DEMO_MODE_ENABLED=true)
+      summary: ADMIN-only non-production reset restoring seeded 28/100 Exposure Index demo state (requires DEMO_MODE_ENABLED=true)
       description: Allowed roles — ADMIN only (never weakens aether_app append-only audit trigger).
       security: [{ adminCookieAuth: [] }, { adminBearerAuth: [] }]
       responses:
@@ -661,11 +739,19 @@ components:
         type: string
         minLength: 8
         maxLength: 128
+    WebhookKeyIdHeader:
+      name: X-Webhook-Key-Id
+      in: header
+      required: true
+      description: Key identifier (kid) scoped by fiduciary and direction (OUTBOUND/INBOUND)
+      schema:
+        type: string
+        maxLength: 48
     WebhookSignatureHeader:
       name: X-Webhook-Signature
       in: header
       required: true
-      description: "Format: t=<unix_seconds>,v1=<hex_hmac_sha256>"
+      description: "Format: t=<unix_seconds>,kid=<kid>,v1=<hex_hmac_sha256>"
       schema:
         type: string
     WebhookIdHeader:
@@ -730,9 +816,12 @@ components:
     LanguageCode:
       type: string
       enum: [en, hi, mr]
+    ProcessingBasis:
+      type: string
+      enum: [CONSENT, LEGITIMATE_USE, MANDATORY_SERVICE, STATUTORY_RETENTION]
     ConsentStatus:
       type: string
-      enum: [NOT_GRANTED, GRANTED, WITHDRAWAL_REQUESTED, WITHDRAWN, EXPIRED]
+      enum: [NOT_GRANTED, CONSENT_DENIED, GRANTED, WITHDRAWAL_REQUESTED, WITHDRAWN, EXPIRED]
     ProcessingStatus:
       type: string
       enum: [NOT_STARTED, ACTIVE, PAUSED, STOPPED]
@@ -794,7 +883,7 @@ components:
 
     DashboardResponse:
       type: object
-      required: [user_id, preferred_lang, prototype_notice, privacy_health_score, summary, fiduciaries]
+      required: [user_id, preferred_lang, prototype_notice, privacy_exposure_index, summary, fiduciaries]
       properties:
         user_id: { type: string, format: uuid }
         preferred_lang: { $ref: "#/components/schemas/LanguageCode" }
@@ -803,12 +892,16 @@ components:
           properties:
             is_registered_consent_manager: { type: boolean, const: false }
             fiduciary_integrations_mode: { type: string, const: SIMULATED_ONLY }
-        privacy_health_score:
+        privacy_exposure_index:
           type: object
-          required: [score, base_score, breakdown]
+          required: [index, scale_min, scale_max, direction, is_regulatory_metric, methodology_note, breakdown]
           properties:
-            score: { type: integer, minimum: 0, maximum: 100 }
-            base_score: { type: integer, const: 100 }
+            index: { type: integer, minimum: 0, maximum: 100 }
+            scale_min: { type: integer, const: 0 }
+            scale_max: { type: integer, const: 100 }
+            direction: { type: string, const: LOWER_IS_LESS_EXPOSURE }
+            is_regulatory_metric: { type: boolean, const: false }
+            methodology_note: { type: string }
             breakdown:
               type: array
               items: { $ref: "#/components/schemas/ScoreBreakdownItem" }
@@ -825,12 +918,13 @@ components:
 
     PurposeItem:
       type: object
-      required: [purpose_id, user_consent_id, purpose_code, data_type, is_mandatory, ui_classifications, risk_severity, consent_status, processing_status, deletion_status, retention_status, localized_summary]
+      required: [purpose_id, user_consent_id, purpose_code, data_type, processing_basis, is_mandatory, ui_classifications, risk_severity, consent_status, processing_status, deletion_status, retention_status, localized_summary]
       properties:
         purpose_id: { type: string, format: uuid }
         user_consent_id: { type: string, format: uuid }
         purpose_code: { type: string }
         data_type: { type: string }
+        processing_basis: { $ref: "#/components/schemas/ProcessingBasis" }
         is_mandatory: { type: boolean }
         ui_classifications:
           type: array
@@ -878,7 +972,7 @@ components:
       required: [purpose_id, action]
       properties:
         purpose_id: { type: string, format: uuid }
-        action: { type: string, enum: [GRANT, WITHDRAW] }
+        action: { type: string, enum: [GRANT, DENY, WITHDRAW] }
         reason_code:
           type: string
           enum: [NO_LONGER_NEEDED, PRIVACY_CONCERN, EXCESSIVE_PROFILING, PREFER_ALTERNATIVE, OTHER]
@@ -892,28 +986,45 @@ components:
         role: { type: string, enum: [DPO_VIEWER, AUDITOR, ADMIN] }
         expires_at: { type: string, format: date-time }
 
+    AuditHashRoot:
+      type: object
+      required: [root_id, anchor_scope, max_user_chain_seq, merkle_or_chain_root, event_count, ed25519_anchor_signature, key_id, anchored_at]
+      properties:
+        root_id: { type: string, format: uuid }
+        anchor_scope: { type: string, enum: [PER_USER, GLOBAL_MERKLE] }
+        max_user_chain_seq: { type: integer }
+        merkle_or_chain_root: { type: string }
+        event_count: { type: integer }
+        ed25519_anchor_signature: { type: string }
+        key_id: { type: string }
+        external_anchor_ref: { type: [string, "null"] }
+        anchored_at: { type: string, format: date-time }
+
     ChainVerificationResponse:
       type: object
-      required: [user_id, total_events, chain_integrity_verified, verified_at]
+      required: [user_id, total_events, chain_integrity_verified, anchor_verified, verified_at]
       properties:
         user_id: { type: string, format: uuid }
         total_events: { type: integer }
         chain_integrity_verified: { type: boolean }
+        anchor_verified: { type: boolean }
+        latest_anchor_root: { $ref: "#/components/schemas/AuditHashRoot" }
         broken_at_user_chain_seq: { type: [integer, "null"] }
         verified_at: { type: string, format: date-time }
 
     ConsentToggleResponse:
       type: object
-      required: [user_consent_id, correlation_id, consent_status, processing_status, deletion_status, retention_status, webhook_delivery_status, updated_privacy_health_score, audit_event_id, disclaimer]
+      required: [user_consent_id, correlation_id, processing_basis, consent_status, processing_status, deletion_status, retention_status, webhook_delivery_status, updated_privacy_exposure_index, audit_event_id, disclaimer]
       properties:
         user_consent_id: { type: string, format: uuid }
         correlation_id: { type: string, format: uuid }
+        processing_basis: { $ref: "#/components/schemas/ProcessingBasis" }
         consent_status: { $ref: "#/components/schemas/ConsentStatus" }
         processing_status: { $ref: "#/components/schemas/ProcessingStatus" }
         deletion_status: { $ref: "#/components/schemas/DeletionStatus" }
         retention_status: { $ref: "#/components/schemas/RetentionStatus" }
         webhook_delivery_status: { $ref: "#/components/schemas/WebhookStatus" }
-        updated_privacy_health_score: { type: integer }
+        updated_privacy_exposure_index: { type: integer }
         audit_event_id: { type: string, format: uuid }
         disclaimer: { type: string }
 
@@ -982,17 +1093,21 @@ components:
 
     AuditTimelineItem:
       type: object
-      required: [audit_event_id, user_id, user_chain_seq, fiduciary_slug, user_consent_id, correlation_id, idempotency_key, action, before_state, after_state, webhook_status, event_hash, prev_event_hash, created_at]
+      required: [audit_event_id, user_id, user_chain_seq, fiduciary_slug, user_consent_id, correlation_id, idempotency_key, action, processing_basis, notice_snapshot_hash, before_state, after_state, webhook_status, event_hash, prev_event_hash, created_at]
       properties:
         audit_event_id: { type: string, format: uuid }
         user_id: { type: string, format: uuid }
         user_chain_seq: { type: integer }
         fiduciary_slug: { type: string }
         user_consent_id: { type: string, format: uuid }
+        transferee_fiduciary_slug: { type: [string, "null"] }
         correlation_id: { type: string, format: uuid }
         idempotency_key: { type: string }
         action: { type: string }
+        processing_basis: { $ref: "#/components/schemas/ProcessingBasis" }
         reason_code: { type: [string, "null"] }
+        notice_snapshot_hash: { type: string }
+        sharing_metadata: { type: [object, "null"] }
         before_state: { type: object }
         after_state: { type: object }
         webhook_status: { $ref: "#/components/schemas/WebhookStatus" }
@@ -1017,7 +1132,7 @@ components:
 
     AuditExportJson:
       type: object
-      required: [export_metadata, chain_integrity_verified, receipt_public_keys, events]
+      required: [export_metadata, chain_integrity_verified, anchor_verified, receipt_public_keys, events]
       properties:
         export_metadata:
           type: object
@@ -1027,6 +1142,8 @@ components:
             what_this_proves: { type: array, items: { type: string } }
             what_this_does_not_prove: { type: array, items: { type: string } }
         chain_integrity_verified: { type: boolean }
+        anchor_verified: { type: boolean }
+        anchor_proof: { $ref: "#/components/schemas/AuditHashRoot" }
         receipt_public_keys:
           type: object
           additionalProperties:
@@ -1038,18 +1155,20 @@ components:
 
     ReceiptVerificationResponse:
       type: object
-      required: [receipt_id, receipt_ref, signature_valid, hash_chain_valid, verified_at, scope_notice]
+      required: [receipt_id, receipt_ref, signature_valid, hash_chain_valid, anchor_verified, verified_at, scope_notice]
       properties:
         receipt_id: { type: string, format: uuid }
         receipt_ref: { type: string }
         signature_valid: { type: boolean }
         hash_chain_valid: { type: boolean }
+        anchor_verified: { type: boolean, description: "Independent audit_hash_roots checkpoint verification result covering this receipt's event seq" }
         verified_at: { type: string, format: date-time }
         scope_notice: { type: string }
 
     OutboundWebhookPayload:
       type: object
-      required: [event_type, correlation_id, fiduciary_slug, pairwise_subject_id, purpose_code, consent_id, consent_status, timestamp]
+      description: "Signed using company-specific OUTBOUND HMAC key referenced by key_id / X-Webhook-Key-Id."
+      required: [event_type, correlation_id, fiduciary_slug, pairwise_subject_id, purpose_code, processing_basis, consent_id, consent_status, key_id, timestamp]
       properties:
         event_type:
           type: string
@@ -1058,13 +1177,20 @@ components:
         fiduciary_slug: { type: string, enum: [reliance, best, tata] }
         pairwise_subject_id: { type: string }
         purpose_code: { type: string }
+        processing_basis: { $ref: "#/components/schemas/ProcessingBasis" }
+        notice_snapshot_hash:
+          type: string
+          nullable: true
+          description: "SHA-256 hex digest of the fiduciary notice accompanying or preceding the consent instruction (DPDP Rules 2025 Rule 4 record trace)"
         consent_id: { type: string, format: uuid }
         consent_status: { $ref: "#/components/schemas/ConsentStatus" }
+        key_id: { type: string, description: "Outbound HMAC key identifier (kid), matching X-Webhook-Key-Id header" }
         timestamp: { type: string, format: date-time }
 
     FiduciaryAckPayload:
       type: object
-      required: [event_type, correlation_id, fiduciary_slug, consent_id, simulator_state, simulator_tx_ref, is_simulated, acknowledged_at]
+      description: "Signed using company-specific INBOUND ACK HMAC key referenced by key_id / X-Webhook-Key-Id (distinct from outbound key)."
+      required: [event_type, correlation_id, fiduciary_slug, consent_id, simulator_state, simulator_tx_ref, key_id, is_simulated, acknowledged_at]
       properties:
         event_type:
           type: string
@@ -1072,8 +1198,10 @@ components:
         correlation_id: { type: string, format: uuid }
         fiduciary_slug: { type: string, enum: [reliance, best, tata] }
         consent_id: { type: string, format: uuid }
+        processing_basis: { $ref: "#/components/schemas/ProcessingBasis" }
         simulator_state: { type: string, enum: [ACTIVE, PAUSED, DELETED, LEGAL_HOLD_LOCKED] }
         simulator_tx_ref: { type: string }
+        key_id: { type: string, description: "Inbound ACK HMAC key identifier (kid), matching X-Webhook-Key-Id header" }
         is_simulated: { type: boolean, const: true }
         acknowledged_at: { type: string, format: date-time }
 

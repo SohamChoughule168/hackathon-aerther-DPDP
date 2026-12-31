@@ -131,10 +131,10 @@ Every route (`/`, `/fiduciaries/[fid]`, `/scanner`, `/history`) shares the follo
 | Overview of active consents and processing risks across connected simulators.     |
 +-----------------------------------------------------------------------------------+
 | +--------------------------------------+  +-------------------------------------+ |
-| |  [ 72 / 100 ]   Privacy Health Score |  | Connected Simulators:   3           | |
-| |   (Ring SVG)    Fair — Action Needed |  | Active Optional Consents: 3         | |
-| |                 [Why is my score 72?]|  | Required / Legal Hold:   4          | |
-| |                 (Opens breakdown)    |  | Active Risk Flags:       3          | |
+| |  [ 28 / 100 ]   Exposure Index (Demo)|  | Connected Simulators:   3           | |
+| |   (Ring SVG)    Illustrative Metric  |  | Active Optional Consents: 3         | |
+| |   Lower = Less  [Why is exposure 28?]|  | Required / Non-Consent:  4          | |
+| |   (Non-Regulatory — Opens breakdown) |  | Active Risk Flags:       3          | |
 | +--------------------------------------+  +-------------------------------------+ |
 +-----------------------------------------------------------------------------------+
 | Filter by Company:  (All)  [Reliance]  [BEST]  [Tata]                             |
@@ -160,11 +160,12 @@ Every route (`/`, `/fiduciaries/[fid]`, `/scanner`, `/history`) shares the follo
 +-----------------------------------+
 | My Data Footprint                 |
 +-----------------------------------+
-| [ 72/100 ] Privacy Health Score   |
-| [ Why is my score 72/100? ]       |
-|-----------------------------------|
-| Simulators: 3 | Optional: 3       |
-| Legal Hold: 4 | Risk Flags: 3     |
+| [ 28/100 ] Privacy Exposure Index   |
+| (Non-Regulatory · Lower = Better)   |
+| [ Why is my exposure 28/100? ]      |
+|-------------------------------------|
+| Simulators: 3 | Optional: 3         |
+| Legal Hold / Non-Consent: 4 | Risk:3|
 +-----------------------------------+
 | Company: [All v] Risk: [All v]    |
 +-----------------------------------+
@@ -189,20 +190,20 @@ Never rely on color alone (WCAG 1.4.1). Every category indicator renders **Icon 
 | **Legal Hold** | `Scale` / `Archive` | `Legal Hold` | Marigold Ochre `#9A4D00` on `#FFF7ED` |
 | **Risk Flag** | `AlertTriangle` (HIGH/CRIT) or `Info` (MED) | `Risk Flag: HIGH` (severity explicit) | Vermilion Signal `#B42318` on `#FEF2F2` (HIGH/CRIT) or `#9A4D00` on `#FFF7ED` (MED) |
 
-#### C. Deterministic Privacy Health Score & Factor Breakdown Drawer
-Clicking `"Why is my score {score}/100?"` expands an accessible Radix `Dialog` / inline disclosure panel backed verbatim by `privacy_health_score.breakdown`:
-* **Baseline Score:** `100`
-* **Active Optional Consents (`ACTIVE_OPTIONAL_CONSENTS`):** `-4` pts per enabled optional consent (Seeded `3 × -4 = -12`)
-* **Active High/Critical Risk Flags (`ACTIVE_HIGH_RISK_FLAGS`):** `-8` pts per active HIGH/CRITICAL risky purpose (Seeded `2 × -8 = -16`)
-* **Active Medium Risk Flags (`ACTIVE_MEDIUM_RISK_FLAGS`, when active):** `-4` pts per active MEDIUM risky purpose
-* **Unresolved Webhook DLQ / Stuck Withdrawal (`UNRESOLVED_WEBHOOK_DLQ`):** `-5` pts per stuck/DLQ consent (Seeded `0 × -5 = 0`)
-* **Mandatory / Legal Hold Records:** `0` pts (explicitly noted: *"Essential service & legal-hold records do not lower your score."*)
-* **Seeded Total:** `100 - 12 - 16 = 72/100` -> rises live to **`84/100`** when Reliance Retail Loyalty (`-4` optional `-8` high-risk) is withdrawn!
+#### C. Deterministic Illustrative Privacy Exposure Index & Factor Breakdown Drawer
+Clicking `"Why is my exposure {score}/100?"` expands an accessible Radix `Dialog` / inline disclosure panel backed verbatim by `privacy_exposure_index.breakdown` (explicitly labeled **Illustrative Non-Regulatory UX Indicator — Lower = Less Exposure**):
+* **Baseline Exposure:** `0`
+* **Active Optional Consents (`ACTIVE_OPTIONAL_CONSENTS`):** `+4` pts per enabled optional consent (`processing_basis = 'CONSENT'`, Seeded `3 × +4 = +12`)
+* **Active High/Critical Risk Flags (`ACTIVE_HIGH_RISK_FLAGS`):** `+8` pts per active HIGH/CRITICAL risky purpose (Seeded `2 × +8 = +16`)
+* **Active Medium Risk Flags (`ACTIVE_MEDIUM_RISK_FLAGS`, when active):** `+4` pts per active MEDIUM risky purpose
+* **Unresolved Webhook DLQ / Stuck Withdrawal (`UNRESOLVED_WEBHOOK_DLQ`):** `+5` pts per stuck/DLQ consent (Seeded `0 × +5 = 0`)
+* **Non-Consent Bases (`LEGITIMATE_USE` / `MANDATORY_SERVICE` / `STATUTORY_RETENTION`):** `0` pts (explicitly noted: *"Required service, Sec 7 legitimate-use, and legal-hold records are non-discretionary and add 0 exposure points."*)
+* **Seeded Total:** `12 + 16 = 28/100` (mapped to `100 - 28 = 72/100` on the blueprint's inverse sample figure) -> drops live to **`16/100`** when Reliance Retail Loyalty (`+4` optional `+8` high-risk) is withdrawn!
 
 #### D. Component Hierarchy (`apps/citizen-web/src/components/footprint/`)
 * `FootprintPage` (Server/Client boundary shell)
   * `DemoLoginGate` (renders if unauthenticated)
-  * `PrivacyHealthScoreCard` (SVG progress ring with `role="img"` + `aria-label`, textual score summary, and `ScoreBreakdownDrawer`)
+  * `PrivacyExposureIndexCard` (SVG progress ring with `role="img"` + `aria-label`, textual illustrative non-regulatory summary, and `ExposureBreakdownDrawer`)
   * `SummaryMetricsBar` (`<dl>` definition list of 4 KPI counters)
   * `FootprintFilterBar` (Company filter buttons + Severity filter buttons, synced with URL searchParams & API query params)
   * `FiduciaryCardGrid`
@@ -217,7 +218,7 @@ Clicking `"Why is my score {score}/100?"` expands an accessible Radix `Dialog` /
 * **Empty State:** When active filters return `0` fiduciaries (e.g., `BEST` + `CRITICAL`), display clear directional message: *"No simulated companies match 'BEST' with severity 'CRITICAL'."* + single `"Reset Filters"` button (`44x44px`).
 * **Loading Skeleton State:** `aria-busy="true"` container displaying structural skeletons for the Score Ring (`120px` circle), 4 metric tiles, and 3 fiduciary cards with exact final heights (zero CLS layout shift).
 * **Error State:** `role="alert"` inline banner preserving header & filters; differentiates `401` (expired demo session -> `"Sign in again"`) from network/API `5xx` (`"Could not load your footprint. Retry"`).
-* **Success / Confirmation State:** When navigated back from Screen 2 after a withdrawal, displays an `aria-live="polite"` banner: *"Privacy Health Score updated to 84/100 following Reliance withdrawal confirmation."*
+* **Success / Confirmation State:** When navigated back from Screen 2 after a withdrawal, displays an `aria-live="polite"` banner: *"Illustrative Privacy Exposure Index dropped to 16/100 following Reliance withdrawal confirmation."*
 
 #### G. Accessibility & Multilingual Guidelines (Screen 1)
 * **Targets:** All filter chips, breakdown trigger, and `Manage Permissions` buttons `>= 44x44px` (exceeds WCAG 2.5.8 `24x24px` AA).
@@ -248,20 +249,21 @@ Clicking `"Why is my score {score}/100?"` expands an accessible Radix `Dialog` /
 +-----------------------------------------------------------------------------------+
 | Filter Purposes: (All)  [Active (Required)]  [Optional]  [Legal Hold]  [Risk Flag]|
 +-----------------------------------------------------------------------------------+
-| PURPOSE CARD 1 — [Active (Required)]  [Legal Hold]                                |
+| PURPOSE CARD 1 — [Active (Required)]  [Legal Hold]  [Basis: STATUTORY_RETENTION]   |
 | Jio Telecom Service & KYC Compliance (Data: Subscriber Identity & Telecom KYC)    |
 | • Required to keep your Jio mobile connection and regulatory verification active. |
 | • Retained under statutory DoT / TRAI telecom licensing regulations.              |
-| • Cannot be withdrawn via toggle without terminating telecom service.             |
+| • Basis is STATUTORY_RETENTION/MANDATORY_SERVICE (not optional consent toggle).   |
 | Legal Hold: DPDP Sec 8(7) + DoT License Condition · Hold Until: 18/01/2032        |
-| [Toggle Locked: Required]   [Request Data Deletion -> Blocked by Legal Hold Info] |
+| [Toggle Locked: Non-Consent Basis] [Request Data Deletion -> Blocked by Legal Hold] |
 +-----------------------------------------------------------------------------------+
-| PURPOSE CARD 2 — [Optional]  [Risk Flag: HIGH]                                    |
+| PURPOSE CARD 2 — [Optional]  [Risk Flag: HIGH]  [Basis: CONSENT]                  |
 | Reliance Retail Loyalty & Personalized Offers (Data: Purchase History & Ad ID)     |
 | • Analyzes shopping history across JioMart and Retail stores to build ad profiles.|
 | • Shares behavioral segments with cross-ecosystem promotional campaigns.          |
-| • Optional: Stopping this will NOT affect Jio mobile service or store billing.    |
-| Status: Granted · Processing: Active      Webhook: Acknowledged (SIM-REL-...)     |
+| • Optional (DPDP Sec 6): Stopping this will NOT affect Jio mobile service/billing.|
+| States: Consent=Granted | Processing=Active | Deletion=None | Retention=7yr Audit |
+| Webhook: Acknowledged (SIM-REL-... · kid: rel-in-v1)                              |
 | [ Withdraw Consent & Stop Processing ]                                            |
 +-----------------------------------------------------------------------------------+
 ```
@@ -299,13 +301,13 @@ Clicking `"Why is my score {score}/100?"` expands an accessible Radix `Dialog` /
 
 #### C. Categorized Purpose Cards & Explicit Modal Semantics
 Each `PurposeItem` from `GET /api/fiduciaries/{fid}/consents` displays:
-1. **Classification Badges (`ui_classifications[]`):** All applicable badges with **Icon + Text + Color**: `Active (Required)`, `Optional`, `Legal Hold`, `Risk Flag` (`LOW/MEDIUM/HIGH/CRITICAL`).
+1. **Classification Badges (`ui_classifications[]`) & `processing_basis` Pill:** All applicable badges with **Icon + Text + Color**: `Active (Required)`, `Optional`, `Legal Hold`, `Risk Flag` (`LOW/MEDIUM/HIGH/CRITICAL`), plus an explicit non-ambiguous legal-ground badge (`Basis: CONSENT`, `LEGITIMATE_USE` [DPDP Sec 7], `MANDATORY_SERVICE`, or `STATUTORY_RETENTION`). All **five independent lifecycle states** (`Consent`, `Processing`, `Deletion`, `Retention`, `Webhook`) are displayed distinctly on every card so withdrawal never looks like erasure.
 2. **Three-Bullet Plain-Language Summary:** Strictly renders `localized_summary.bullets[0..2]` in `en`, `hi`, or `mr` (`max-width: 68ch`), plus `data_type` and `localized_summary.withdrawal_consequence`.
-3. **Control Semantics by Category:**
-   * **`Active (Required)` (`is_mandatory: true`):** Toggle renders `aria-disabled="true"` (NOT a silent unlabelled gray box); clicking/activating opens a clear inline tooltip/popover explaining `withdrawal_consequence` under DPDP Sec 6(5).
-   * **`Optional` (`is_mandatory: false`):**
+3. **Control Semantics by `processing_basis` Category:**
+   * **Non-Consent Purposes (`processing_basis !== 'CONSENT'`: `MANDATORY_SERVICE`, `LEGITIMATE_USE`, `STATUTORY_RETENTION`):** Toggle renders `aria-disabled="true"` (NOT a silent unlabelled gray box); activating opens a clear inline tooltip/popover explaining `withdrawal_consequence` under DPDP Sec 6(5) / Sec 7 / Sec 8(7) (`422 INVALID_PROCESSING_BASIS_FOR_WITHDRAWAL` if called via API).
+   * **`Optional` (`processing_basis === 'CONSENT'`):**
      * When `consent_status === 'GRANTED'`: Primary outlined/crimson action button labeled **`"Withdraw Consent & Stop Processing"`** (`44px` height).
-     * When `consent_status === 'WITHDRAWN'` or `'NOT_GRANTED'`: Primary action button labeled **`"Grant Consent"`** (`44px` height) — exact one-tap parity (DPDP Sec 6(4)).
+     * When `consent_status === 'NOT_GRANTED'` / `'DENIED'` / `'WITHDRAWN'`: Primary action button labeled **`"Grant Consent"`** alongside optional **`"Deny Consent"`** (`action: "DENY"`, logged as `CONSENT_DENIED`) when `NOT_GRANTED` — exact one-tap parity (DPDP Sec 6(4)). Withdrawal affects only processing grounded in that consent.
    * **Explicit Withdrawal Confirmation Modal (Radix `Dialog`):**
      * Title: `"Withdraw Consent & Stop Processing"`
      * Body: Purpose title + explicit retention boundary box: *"This instructs the simulated fiduciary to pause/stop processing for this purpose. It does NOT immediately erase records subject to legal retention."*
@@ -320,8 +322,8 @@ Each `PurposeItem` from `GET /api/fiduciaries/{fid}/consents` displays:
 #### D. Live Webhook Dispatch & ACK Indicator
 Immediately upon `202 Accepted` from `POST /api/consents/toggle` or `/delete-request`, the purpose card displays a live 3-step stepper inside an `aria-live="polite"` status strip:
 1. `Instruction Saved (PENDING)`
-2. `Signed Webhook Dispatched / Verifying Signature (DISPATCHED / RETRYING)`
-3. `Simulated Fiduciary Acknowledged (ACKNOWLEDGED · Ref: SIM-REL-...)`
+2. `Outbound Signed Webhook Dispatched (DISPATCHED / RETRYING · outbound kid)`
+3. `Simulated Fiduciary Verified & Acknowledged (ACKNOWLEDGED · inbound kid · Ref: SIM-REL-...)`
 * Polls `GET /api/fiduciaries/{fid}/consents` every `1.5s` (capped at 10 polls / 15s, stopping immediately on `ACKNOWLEDGED` or `FAILED_DLQ`) so the React Flow diagram, processing badge (`ACTIVE -> PAUSED -> STOPPED`), and score update smoothly in real time.
 
 #### E. Component Hierarchy (`apps/citizen-web/src/components/fiduciary/`)
@@ -370,8 +372,9 @@ Immediately upon `202 Accepted` from `POST /api/consents/toggle` or `/delete-req
 | | [Sample: Telecom Signup Dark Pattern]|  | Confidence: 94% [========= ]        | |
 | | [Sample: Transit App Excessive GPS]  |  | > Direct Quote: "Receive partner    | |
 | |                                      |  |   offers [x] pre-checked"           | |
-| | Privacy Notice: In-RAM only, EXIF    |  | AI Interpretation: Pre-selected box | |
-| | stripped, Aadhaar/PAN redacted first.|  | violates free/affirmative consent.  | |
+| | Privacy Notice: Fail-closed local   |  | AI Interpretation: Pre-selected box | |
+| | PII/OCR scrub; unverified tiers run |  | violates free/affirmative consent.  | |
+| | synthetic presets only.             |  |-------------------------------------| |
 | |                                      |  |-------------------------------------| |
 | | [ Analyze Notice ]                   |  | REVIEWABLE DRAFT CARD (READ-ONLY)   | |
 | +--------------------------------------+  | Status: DRAFT_REVIEW_ONLY           | |
@@ -420,8 +423,8 @@ Immediately upon `202 Accepted` from `POST /api/consents/toggle` or `/delete-req
      * `telecom_signup_dark_patterns` (*"Sample: Telecom Signup Dark Patterns"*)
      * `transit_app_excessive_gps` (*"Sample: Transit App Excessive GPS"*)
    * **Output Language Selector:** Radio group / segmented buttons (`English`, `हिन्दी`, `मराठी`) controlling `output_lang`. Defaults to user's `preferred_lang`.
-2. **Pre-AI Privacy Assurance Indicator:**
-   * Before submit: concise notice explaining EXIF stripping, RAM-only processing, and local regex redaction of Aadhaar/PAN/phone/bank numbers.
+2. **Pre-AI Fail-Closed Privacy Assurance Indicator:**
+   * Before submit: concise banner driven by runtime capability state: in `hackathon_synthetic_demo` or when `AI_DPA_VERIFIED=false`, upload/custom-text submission is locked with notice *"Synthetic-Only Mode: Provider privacy/DPA gate inactive. Only built-in sample presets run externally; personal uploads are blocked fail-closed."* When `paid_api`/`vertex_zdr` + `AI_DPA_VERIFIED=true` + `OCR_PII_MASKING_ENABLED=true`, indicates RAM-only EXIF stripping and fail-closed PII scrubbing (`AI_PRIVACY_GUARD_UNAVAILABLE` if scrubber errors).
    * After submit: displays `pii_redacted` status chip and exact `redacted_entity_count` (e.g., `"Local PII Guard: 2 sensitive identifiers masked before AI screening"`).
 3. **Human Review Banner (Mandatory Threshold Gate):**
    * Automatically rendered whenever `requires_human_review === true` (backend triggers when any finding `confidence < 0.70` OR `overall_risk_score > 0.70`).
@@ -458,6 +461,8 @@ Immediately upon `202 Accepted` from `POST /api/consents/toggle` or `/delete-req
   * `415 UNSUPPORTED_MEDIA_TYPE`: `"Unsupported file format. Upload PNG, JPG, WEBP, or PDF only."`
   * `422 EMPTY_OR_UNREADABLE_NOTICE`: `"Could not extract readable text from this file. Try a sharper screenshot or paste the notice text directly."`
   * `429 RATE_LIMIT_EXCEEDED`: `"Too many scan requests. Wait a moment and retry."`
+  * `503 AI_PRIVACY_GUARD_UNAVAILABLE`: `"Local PII/OCR redaction guard could not verify your document safely. Upload blocked — nothing was sent to AI."`
+  * `503 AI_PROVIDER_PRIVACY_REQUIREMENTS_UNMET`: `"External AI screening for custom files/text is disabled without verified provider zero-retention/DPA. Use a built-in synthetic sample preset instead."`
   * `503 AI_PROVIDER_UNAVAILABLE`: `"AI screening service is temporarily unavailable. Your text/file was not stored. Retry shortly."`
 * **Breakpoints:** `<1024px` single-column stack; `>=1024px` `5/7` split (`Input` left, `Analysis & Draft Card` right).
 * **Localization:** Output language selector (`EN / HI / MR`) works independently or synced with global language; Devanagari quotes and AI summaries use `17px / 1.65` line-height and `<68ch` line length.
@@ -484,8 +489,8 @@ Immediately upon `202 Accepted` from `POST /api/consents/toggle` or `/delete-req
 | | What this export PROVES:             |  | What this export DOES NOT PROVE:    | |
 | | • Exact timestamped user instruction |  | • Real-world DB erasure at Reliance,| |
 | | • Notice snapshot SHA-256 hash       |  |   BEST, or Tata production systems  | |
-| | • Uncorrupted SHA-256 hash chain     |  | • DPBI statutory certification      | |
-| | • Verified simulated ACK signature   |  |   (Prototype only)                  | |
+| | • Sharing & Consent/Denial events   |  | • DPBI statutory certification      | |
+| | • Anchored SHA-256 chain & mock ACK  |  |   (Prototype only)                  | |
 | +--------------------------------------+  +-------------------------------------+ |
 +-----------------------------------------------------------------------------------+
 | TIMELINE (Newest First)                                                           |
@@ -530,23 +535,24 @@ Immediately upon `202 Accepted` from `POST /api/consents/toggle` or `/delete-req
 #### B. Required Interactive Elements & Data Mapping
 1. **Explicit Proof Boundary Box (Always Visible):**
    * Two-column contrast panel rendered cleanly above the timeline and included in JSON `export_metadata` and PDF header:
-     * **What This Export Proves:** Recorded citizen instruction with IST timestamp, notice snapshot hash, unbroken SHA-256 `prev_event_hash -> event_hash` chain, and simulated fiduciary ACK signature verification.
+     * **What This Export Proves:** Recorded citizen instruction (including `CONSENT_GRANTED`, `CONSENT_DENIED`, `WITHDRAWAL_*`) with IST timestamp, accompanying `notice_snapshot_hash`, non-PII transferee `sharing_metadata`, unbroken SHA-256 chain anchored to an independent `audit_hash_roots` checkpoint, and simulated fiduciary ACK signature verification.
      * **What This Export Does NOT Prove:** Real-world enterprise database deletion or DPBI registration/compliance certification.
 2. **Downloadable Exports:**
-* **`Download Signed JSON`** (`GET /api/audit/export/{user_id}?format=json&fiduciary_slug={optional}`): Downloads machine-readable Rule 4 First Schedule Part B Item 4(b) JSON containing `export_metadata`, `chain_integrity_verified`, `receipt_public_keys` (multi-key Ed25519 map by `key_id`), and `events[]`.
+* **`Download Signed JSON`** (`GET /api/audit/export/{user_id}?format=json&fiduciary_slug={optional}`): Downloads machine-readable Rule 4 First Schedule Part B Item 4(b) JSON containing `export_metadata`, `chain_integrity_verified`, `anchor_proof` (`audit_hash_roots` signed root), `receipt_public_keys` (multi-key Ed25519 map by `key_id`), and `events[]`.
 * **`Download Audit PDF`** (`GET /api/audit/export/{user_id}?format=pdf&fiduciary_slug={optional}`): Downloads programmatic **ReportLab** human-readable PDF ledger carrying explicit `"Simulated Demonstration Audit Record"` watermark/banner (max 500 events/export).
 * Buttons show inline `"Preparing export..."` busy indicator without navigating away.
 3. **Chronological Event Timeline Cards (`AuditTimelineItem`):**
 * **Timestamp:** Always formatted in Indian standard **`DD/MM/YYYY HH:mm:ss`** IST (`multilingual-indian-ux`).
-* **State Transitions (`before_state -> after_state`):** Renders plain-language localized state change chips (`Granted -> Withdrawn`, `Active -> Stopped`, `None -> Blocked by Legal Hold`).
+* **State Transitions (`before_state -> after_state`) & Rule 4 Metadata:** Renders plain-language localized state change chips (`Granted -> Withdrawn`, `Active -> Stopped`, `Not Granted -> Denied`, `None -> Blocked by Legal Hold`) plus `processing_basis`, `notice_snapshot_hash`, and `sharing_metadata` (when present).
 * **Webhook Dispatch & ACK Status Badge:** Icon + text + color for `NOT_APPLICABLE`, `PENDING`, `DISPATCHED`, `RETRYING`, `ACKNOWLEDGED`, `FAILED_DLQ`.
 * **Expandable Technical Proof Drawer (`<details>` / Radix Accordion):** Reveals `user_chain_seq`, `event_hash`, `prev_event_hash`, `simulator_tx_ref`, and a `"Copy Hash"` button (`44x44px`) that announces `"Hash copied"` via `aria-live="polite"`.
 4. **`Verify Receipt Integrity` Modal / Panel:**
    * Available on any timeline event with `receipt_id != null`.
-   * Calls `GET /api/audit/receipts/{receipt_id}/verify`.
+   * Calls `GET /api/audit/receipts/{receipt_id}/verify` (and `GET /api/audit/roots/{user_id}` when inspecting root checkpoints).
    * Renders verification report:
      * **`signature_valid`:** `PASS` (Banyan Emerald `#0D6E4F` + `CheckCircle2` icon — *"Ed25519 Receipt Signature Valid"*) or `FAIL` (Vermilion `#B42318` + `XCircle` icon — *"Signature Mismatch"*).
      * **`hash_chain_valid`:** `PASS` (*"SHA-256 Audit Hash Chain Intact"*) or `TAMPERED` (*"Hash Chain Discontinuity Detected"*).
+     * **`anchor_verified`:** `PASS` (*"Independent Audit Hash Root Checkpoint Match"*) or `FAIL` (*"Root Anchor Mismatch"*).
      * **`receipt_ref`**, **`verified_at`** (`DD/MM/YYYY HH:mm:ss` IST), and **`scope_notice`**.
 
 #### C. Component Hierarchy (`apps/citizen-web/src/components/history/`)
@@ -576,8 +582,8 @@ Immediately upon `202 Accepted` from `POST /api/consents/toggle` or `/delete-req
 | Route | Screen Title | Primary APIs | `DPO_VIEWER` | `AUDITOR` | `ADMIN` |
 |---|---|---|---|---|---|
 | `/` | Simulator Health & Latency | `GET /api/admin/fiduciaries/health` | Read | Read | Read |
-| `/webhooks` | Webhook Outbox & DLQ Retry Manager | `GET /api/admin/webhooks/deliveries`, `POST /api/admin/webhooks/{delivery_id}/retry` | Read | Read + **DLQ Retry** | Read + **DLQ Retry** |
-| `/audit` | Pseudonymous Hash-Chain & Receipt Verifier | `GET /api/admin/audit/events` | Read | Read + Verify | Read + Verify |
+| `/webhooks` | Webhook Outbox, DLQ Retry & Key Lifecycle | `GET /api/admin/webhooks/deliveries`, `POST /api/admin/webhooks/{delivery_id}/retry`, `POST /api/admin/webhooks/keys/rotate`, `POST /api/admin/webhooks/keys/{kid}/revoke` | Read | Read + **DLQ Retry** | Read + DLQ Retry + **Key Rotate/Revoke** |
+| `/audit` | Pseudonymous Hash-Chain & Root Anchor Verifier | `GET /api/admin/audit/events`, `GET /api/audit/roots/{user_id}` | Read | Read + Verify | Read + Verify |
 | `/demo-controls` | Fault Injection & Seed Reset | `PATCH /api/admin/simulator/{company}/faults`, `POST /api/admin/demo/reset` | Hidden / `403` | Hidden / `403` | **Allow** (non-prod only) |
 
 ### 3.2 Hard Admin Constraints

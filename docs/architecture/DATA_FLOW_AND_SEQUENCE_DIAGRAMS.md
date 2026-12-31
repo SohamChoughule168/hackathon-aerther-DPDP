@@ -45,34 +45,34 @@ sequenceDiagram
     UI->>UI: Show confirmation modal (withdrawal != instant deletion)
     Citizen->>UI: Confirm withdrawal + Idempotency-Key
     UI->>API: POST /api/consents/toggle (JWT Cookie, Idempotency-Key)
-    API->>API: Verify JWT sub == user_id & check is_mandatory == false
+    API->>API: Verify JWT sub == user_id & processing_basis == CONSENT & is_mandatory == false
 
     rect rgb(235, 245, 255)
         Note over API,DB: Single ACID Transaction
         API->>DB: Lock & update user_consents (WITHDRAWAL_REQUESTED, PAUSED)
-        API->>DB: Lock latest audit_events row & append WITHDRAWAL_REQUESTED (SHA-256 chained)
+        API->>DB: Lock user row & append WITHDRAWAL_REQUESTED + notice_hash (per-user SHA-256 chain)
         API->>DB: Insert webhook_deliveries outbox row (PENDING, webhook_id, idempotency_key)
     end
 
-    API-->>UI: 202 Accepted (WITHDRAWAL_REQUESTED, correlation_id)
+    API-->>UI: 202 Accepted (WITHDRAWAL_REQUESTED, processing=PAUSED, correlation_id)
     UI-->>Citizen: Show "Withdrawal Sent — Awaiting Fiduciary ACK"
 
     Outbox->>DB: Poll PENDING webhook_deliveries (FOR UPDATE SKIP LOCKED)
-    Outbox->>Outbox: Sign body: HMAC-SHA256(secret, "t.raw_body")
-    Outbox->>Sim: POST /mock/reliance/webhook/consent (X-Webhook-Signature, X-Webhook-Id, Idempotency-Key)
+    Outbox->>Outbox: Sign body with ACTIVE outbound kid: HMAC-SHA256(key_out, "t.raw_body")
+    Outbox->>Sim: POST /mock/reliance/webhook/consent (X-Webhook-Key-Id, X-Webhook-Signature, X-Webhook-Id, Idempotency-Key)
 
-    Sim->>Sim: Verify HMAC + timestamp (+/-300s) + nonce cache + idempotency
+    Sim->>Sim: Verify outbound kid (ACTIVE/GRACE) + HMAC + timestamp (+/-300s) + nonce + idempotency
     Sim->>Sim: Transition virtual record: ACTIVE -> PAUSED
-    Sim->>Sim: Generate simulator_tx_ref & sign ACK payload
+    Sim->>Sim: Generate simulator_tx_ref & sign ACK with ACTIVE inbound kid
     Sim-->>Outbox: 200 OK (Signed ACK Receipt)
-    Sim->>API: POST /api/webhooks/fiduciary-ack (Signed Async Callback)
+    Sim->>API: POST /api/webhooks/fiduciary-ack (Signed Async Callback + inbound kid)
 
-    API->>API: Verify Simulator HMAC + timestamp + nonce
+    API->>API: Verify inbound kid + Simulator HMAC + timestamp + Redis nonce
     rect rgb(235, 250, 238)
-        Note over API,DB: Finalize Lifecycle in ACID Transaction
+        Note over API,DB: Finalize Lifecycle & Anchor Root in ACID Transaction
         API->>DB: Update user_consents (WITHDRAWN, processing_status=STOPPED, deletion_status=ELIGIBLE)
         API->>DB: Append audit_events (WITHDRAWAL_ACKNOWLEDGED & PROCESSING_STOPPED, chained)
-        API->>DB: Issue consent_receipts (Ed25519 signature)
+        API->>DB: Issue consent_receipts (Ed25519 signature) + update audit_hash_roots checkpoint
         API->>DB: Mark webhook_deliveries = ACKNOWLEDGED
     end
 
@@ -155,11 +155,12 @@ sequenceDiagram
 
     Citizen->>UI: Upload screenshot/PDF or paste notice + select output_lang (en/hi/mr)
     UI->>API: POST /api/notice/analyze (multipart or JSON)
-    API->>Guard: Check auth, rate limit, size <= 5MB, magic bytes (PNG/JPG/WEBP/PDF)
-    Guard->>Guard: Strip EXIF metadata; scrub Aadhaar/PAN/phone/bank regexes in RAM
+    API->>Guard: Check auth, rate limit, size <= 5MB via bounded request.stream(), magic bytes
+    Guard->>Guard: Check GEMINI_TIER_MODE/AI_DPA_VERIFIED & verify OCR/scrubber health (FAIL CLOSED 503 if unmet)
+    Guard->>Guard: Strip EXIF metadata; scrub Aadhaar/PAN/phone/bank regexes + OCR boxes in RAM
     Guard->>Gemini: Send scrubbed payload + untrusted-delimiter prompt + JSON response_schema
     Gemini-->>API: Structured JSON (extracted facts, quotes, dark patterns, confidence)
-    API->>API: Validate against Pydantic schema; discard RAM file buffer immediately
+    API->>API: Post-validate schema + Step-7 PII re-scrub; discard RAM buffer immediately
     API->>API: Compute human_review gate (confidence < 0.70 or overall_risk > 0.70)
     API->>DB: Save metadata & findings_json ONLY to notice_analyses (DRAFT_REVIEW_ONLY)
     Note over DB: ZERO writes to user_consents table!
@@ -168,7 +169,7 @@ sequenceDiagram
 
 ---
 
-## 6. Legal-Hold Protection vs. Erasure Request Sequence
+## 6. Five Separate Lifecycle States: Withdrawal, Cessation, Deletion Request, Confirmation & Legal Hold
 
 ```mermaid
 sequenceDiagram
@@ -179,20 +180,24 @@ sequenceDiagram
     participant DB as PostgreSQL (public)
     participant Sim as Fiduciary Simulator
 
+    Note over Citizen,Sim: Precondition: Consent already WITHDRAWN & processing_status = STOPPED (separate from withdrawal!)
     Citizen->>UI: Click "Request Data Deletion" on withdrawn vs legal-hold purpose
     UI->>API: POST /api/consents/delete-request
 
-    alt Purpose has active Legal Hold (e.g., Telecom KYC / Utility Billing)
-        API->>DB: Check legal_hold_reason & legal_hold_expires_at > now()
-        API->>DB: Update deletion_status = BLOCKED_BY_LEGAL_HOLD, append audit_event
+    alt Purpose has Legal Hold (STATUTORY_RETENTION / FIDUCIARY_LEGAL_HOLD)
+        API->>DB: Check processing_basis, legal_hold_reason & legal_hold_expires_at > now()
+        API->>DB: Keep retention_status = FIDUCIARY_LEGAL_HOLD, set deletion_status = BLOCKED_BY_LEGAL_HOLD
+        API->>DB: Append DELETION_BLOCKED_BY_LEGAL_HOLD audit_event
         API-->>UI: 422 Unprocessable Entity (LEGAL_HOLD_ACTIVE, statutory basis, expiry date)
-        UI-->>Citizen: Display statutory retention explanation (cannot auto-delete)
-    else Optional withdrawn purpose with NO legal hold
-        API->>DB: Update deletion_status = DELETION_REQUESTED, enqueue signed webhook
+        UI-->>Citizen: Display statutory retention explanation (never auto-deletes)
+    else Optional withdrawn purpose with NO legal hold (deletion_status = ELIGIBLE)
+        API->>DB: Set deletion_status = DELETION_REQUESTED, append DELETION_REQUESTED, enqueue outbox
         API-->>UI: 202 Accepted (DELETION_REQUESTED)
-        API->>Sim: Dispatch deletion.requested webhook
+        API->>Sim: Dispatch deletion.requested signed webhook (outbound kid)
         Sim->>Sim: Verify no simulator hold -> transition PAUSED -> DELETED
-        Sim-->>API: Signed deletion ACK (SIMULATED_DELETED)
-        API->>DB: Update deletion_status = SIMULATED_DELETED, append audit_event
+        Sim-->>API: Signed deletion ACK (inbound kid, simulator_state = DELETED)
+        API->>DB: Set deletion_status = DELETION_ACKNOWLEDGED -> SIMULATED_DELETED
+        API->>DB: Append DELETION_ACKNOWLEDGED audit_event & issue signed receipt
+        UI-->>Citizen: Show Simulated Deletion Confirmed (with explicit non-erasure-proof scope notice)
     end
 ```

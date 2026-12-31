@@ -10,7 +10,7 @@
 
 This schema **preserves all five core tables and every initial blueprint field** (`users`, `fiduciaries`, `consent_purposes`, `user_consents`, `audit_events`) while elevating them to production quality (UUIDv4 PKs, explicit FKs, uniqueness, composite/partial indexes, PostgreSQL ENUMs/CHECKs, optimistic `version`, correlation/idempotency keys, hash chaining, and retention metadata).
 
-Four **Phase 2 Extension Tables** (`consent_receipts`, `webhook_deliveries`, `notice_analyses`, `admin_operators`) support cryptographic receipts, transactional webhook retries, AI scan drafts, and Admin RBAC without bloating or replacing the 5-table core. An isolated **`simulator`** PostgreSQL schema houses the fiduciary simulator tables (`simulator_processing_records`, `simulator_webhook_nonces`) under a separate DB role (`sim_app`).
+Six **Phase 2/2.1 Extension Tables** (`consent_receipts`, `webhook_deliveries`, `notice_analyses`, `admin_operators`, `audit_hash_roots`, `webhook_key_states`) support cryptographic receipts, transactional webhook retries, AI scan drafts, Admin RBAC, independent audit hash-root anchoring, and directional webhook key lifecycle without bloating or replacing the 5-table core. An isolated **`simulator`** PostgreSQL schema houses the fiduciary simulator tables (`simulator_processing_records`, `simulator_webhook_nonces`) under a separate DB role (`sim_app`).
 
 ---
 
@@ -22,10 +22,12 @@ erDiagram
     users ||--o{ audit_events : "has audit trail"
     users ||--o{ consent_receipts : "receives receipts"
     users ||--o{ notice_analyses : "runs AI scans"
+    users ||--o{ audit_hash_roots : "anchored checkpoints"
 
     fiduciaries ||--o{ consent_purposes : "defines purposes"
     fiduciaries ||--o{ audit_events : "referenced in"
     fiduciaries ||--o{ webhook_deliveries : "target of outbox"
+    fiduciaries ||--o{ webhook_key_states : "owns directional keys"
 
     consent_purposes ||--o{ user_consents : "governs"
 
@@ -52,7 +54,10 @@ erDiagram
         varchar name
         varchar category
         varchar webhook_url
-        varchar signing_key_ref
+        varchar outbound_signing_key_ref
+        varchar inbound_signing_key_ref
+        varchar active_outbound_kid
+        varchar active_inbound_kid
         integer dpdp_score
         boolean is_simulator
         boolean is_active
@@ -65,6 +70,7 @@ erDiagram
         uuid fiduciary_id FK
         varchar purpose_code
         varchar data_type
+        varchar processing_basis
         jsonb localized_content
         boolean is_mandatory
         varchar legal_hold_reason
@@ -82,6 +88,7 @@ erDiagram
         uuid id PK
         uuid user_id FK
         uuid purpose_id FK
+        varchar processing_basis
         varchar status
         varchar processing_status
         varchar deletion_status
@@ -104,16 +111,22 @@ erDiagram
         uuid user_id FK
         uuid fiduciary_id FK
         uuid user_consent_id FK
+        uuid transferee_fiduciary_id FK
         uuid correlation_id
         varchar idempotency_key UK
         varchar action
+        varchar processing_basis
         varchar reason_code
+        varchar notice_snapshot_hash
+        varchar notice_lang
+        jsonb sharing_metadata
         jsonb before_state
         jsonb after_state
         varchar webhook_status
         varchar simulator_tx_ref
         varchar prev_event_hash
         varchar event_hash UK
+        uuid anchor_root_id FK
         timestamptz retention_until
         timestamptz created_at
     }
@@ -179,6 +192,32 @@ erDiagram
         timestamptz last_login_at
         timestamptz created_at
     }
+
+    audit_hash_roots {
+        uuid id PK
+        varchar anchor_scope
+        uuid user_id FK
+        bigint max_user_chain_seq
+        varchar merkle_or_chain_root UK
+        integer event_count
+        text ed25519_anchor_signature
+        varchar key_id
+        varchar external_anchor_ref
+        timestamptz retention_until
+        timestamptz anchored_at
+    }
+
+    webhook_key_states {
+        varchar kid PK
+        uuid fiduciary_id FK
+        varchar direction
+        varchar secret_env_ref
+        varchar status
+        varchar revocation_reason
+        timestamptz activated_at
+        timestamptz rotated_at
+        timestamptz revoked_at
+    }
 ```
 
 ---
@@ -196,6 +235,8 @@ erDiagram
 | `audit_events` → `webhook_deliveries` | 1 : 0..1 | `webhook_deliveries.audit_event_id` | `RESTRICT` | Transactional outbox record linked to triggering audit event |
 | `audit_events` → `consent_receipts` | 1 : 0..1 | `consent_receipts.audit_event_id` | `RESTRICT` | Tamper-evident receipt binds to exact immutable audit event |
 | `users` → `notice_analyses` | 1 : N | `notice_analyses.user_id` | `CASCADE` | Advisory draft scan results (no raw files/PII); purgeable on user expiry |
+| `users` → `audit_hash_roots` | 1 : N | `audit_hash_roots.user_id` | `RESTRICT` | Independent signed root checkpoints protecting 7-year hash chain |
+| `fiduciaries` → `webhook_key_states` | 1 : N | `webhook_key_states.fiduciary_id` | `RESTRICT` | Directional (`OUTBOUND`/`INBOUND`) `kid` key lifecycle & revocation state |
 
 ---
 
@@ -223,5 +264,5 @@ To enforce strict boundary isolation (`modular-architecture` + TB-3), `services/
 * Application role `aether_app` has `SELECT, INSERT` ONLY on `audit_events` and `consent_receipts` (`REVOKE UPDATE, DELETE ON audit_events, consent_receipts FROM aether_app;`), plus a PostgreSQL `BEFORE UPDATE OR DELETE` trigger on `audit_events` raising an exception to guarantee append-only integrity even against ORM bugs. Clean demo/CI resets run via an external owner-role CLI script (`scripts/reset_demo_db.py`) outside `aether_app` runtime permissions (ADR-013).
 * Alembic migrations live in `services/api/alembic/versions/` in 3 ordered steps:
   1. `0001_create_blueprint_core_tables.py` (5 core tables + constraints + audit trigger).
-  2. `0002_create_phase2_extensions.py` (`consent_receipts`, `webhook_deliveries`, `notice_analyses`, `admin_operators`).
+  2. `0002_create_phase2_extensions.py` (`consent_receipts`, `webhook_deliveries`, `notice_analyses`, `admin_operators`, `audit_hash_roots`, `webhook_key_states`).
   3. `0003_create_simulator_schema.py` (isolated `simulator` schema + tables + role grants).

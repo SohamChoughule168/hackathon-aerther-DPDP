@@ -18,8 +18,8 @@ flowchart LR
     subgraph AetherPlatform["AETHER '27 Platform Boundary"]
         CitizenWeb["Citizen Web App\n(apps/citizen-web - Next.js)"]
         AdminWeb["Admin & Auditor App\n(apps/admin-web - Next.js)"]
-        CoreAPI["Consent Manager API & Outbox\n(services/api - FastAPI)"]
-        PG[("PostgreSQL 16\nConsent Core & Audit Chain")]
+        CoreAPI["Consent Manager API & Outbox\n(services/api - FastAPI + Redis 7)"]
+        PG[("PostgreSQL 16\nConsent Core, Anchored Audit & Sim")]
     end
 
     subgraph ExternalAndSim["External AI & Simulated Fiduciaries"]
@@ -35,9 +35,9 @@ flowchart LR
     CitizenWeb -->|"REST /api/*"| CoreAPI
     AdminWeb -->|"REST /api/admin/*"| CoreAPI
     CoreAPI -->|"ACID Tx / Append-Only Audit"| PG
-    CoreAPI -->|"PII-Scrubbed Transient Bytes"| Gemini
-    CoreAPI -->|"Signed Webhook (HMAC-SHA256)"| SimService
-    SimService -->|"Signed ACK Callback"| CoreAPI
+    CoreAPI -->|"Fail-Closed PII-Scrubbed Transient Bytes"| Gemini
+    CoreAPI -->|"Signed Outbound Webhook (kid HMAC)"| SimService
+    SimService -->|"Signed Inbound ACK (Distinct kid)"| CoreAPI
     SimService --> Reliance
     SimService --> BEST
     SimService --> Tata
@@ -53,7 +53,7 @@ flowchart LR
 | **Admin / Auditor Browser** | Privileged Internal Client (RBAC) | View simulator telemetry, DLQ failures, verify hash chains, reset demo data | Admin RBAC JWT, pseudonymous event IDs, aggregate counts | Raw citizen PII, ability to mutate citizen consent states |
 | **Consent Manager Backend (`services/api`)** | High-Trust Core | Enforce auth/IDOR checks, consent state machine, outbox dispatch, hash-chained audit, AI PII scrubbing | Signed webhooks, Ed25519 receipts, redacted notice buffers | Persistence of raw PII, trusting client-supplied `user_id` without JWT check |
 | **Google Gemini API** | External Third-Party SaaS | Extract clauses, dark patterns, and multilingual plain-language summaries | Transient PII-redacted notice text/image bytes, strict JSON schema | Raw Aadhaar/PAN/phone/bank values, unredacted customer records, direct DB access |
-| **Fiduciary Simulator Service** | Simulated External Partner Trust Zone | Verify Consent Manager HMAC webhooks, track virtual processing (`ACTIVE -> PAUSED -> DELETED`), send signed ACKs | `pairwise_subject_token` / pseudonymous `user_id`, `purpose_code`, `consent_id`, HMAC signature headers | Direct DB access to Consent Manager PostgreSQL, real enterprise credentials |
+| **Fiduciary Simulator Service** | Simulated External Partner Trust Zone | Verify Consent Manager directional `kid` HMAC webhooks, track virtual processing (`ACTIVE -> PAUSED -> DELETED`), send distinct inbound `kid` ACKs | `pairwise_subject_id`, `purpose_code`, `processing_basis`, `consent_id`, `key_id` (`kid`), HMAC headers | Direct DB access to Consent Manager `public.*` schema, raw `users.id`, real enterprise credentials |
 
 ---
 
@@ -61,6 +61,6 @@ flowchart LR
 
 1. **Boundary TB-1 (Browser ↔ Backend API):** All inputs validated via Pydantic v2; citizen `{user_id}` paths checked against signed `HttpOnly` JWT `sub` claim; zero secrets in Next.js bundles (`no-secrets-frontend`).
 2. **Boundary TB-2 (Citizen App ↔ Admin App):** Physically separate Next.js codebases, builds, ports, auth realms, and `/api/` vs `/api/admin/` route prefixes (`separate-apps`).
-3. **Boundary TB-3 (Consent Manager ↔ Fiduciary Simulators):** Zero shared memory or shared DB tables; all communication occurs exclusively over HTTP using HMAC-SHA-256 signatures, ±5 minute timestamps, unique `X-Webhook-Id` nonces, and `Idempotency-Key` headers.
-4. **Boundary TB-4 (Consent Manager ↔ Gemini API):** Pre-AI PII scrubbing strips sensitive patterns before outbound transmission; files remain strictly in RAM; Gemini output is parsed as untrusted text against a strict Pydantic/JSON schema and never executes state transitions (`validate-ai-code`).
-5. **Boundary TB-5 (Simulated vs Real World):** Clearly marked at every UI boundary, export header, and API metadata field (`is_simulated: true`).
+3. **Boundary TB-3 (Consent Manager ↔ Fiduciary Simulators):** Zero shared runtime credentials or cross-schema access; all HTTP webhooks use separate per-fiduciary outbound vs inbound `kid` HMAC-SHA-256 keys, ±5 minute timestamps, unique `X-Webhook-Id` nonces, `Idempotency-Key` headers, and immediate revocation checks (`401 KEY_REVOKED`).
+4. **Boundary TB-4 (Consent Manager ↔ Gemini API):** Fails closed if local PII/OCR scrubbing fails (`503 AI_PRIVACY_GUARD_UNAVAILABLE`) or provider DPA/ZDR requirements are unmet (`503 AI_PROVIDER_PRIVACY_REQUIREMENTS_UNMET` in free/unverified tiers); files remain strictly in RAM; Gemini output is parsed against a strict Pydantic/JSON schema and never executes state transitions (`validate-ai-code`).
+5. **Boundary TB-5 (Simulated vs Real World & Independent Anchoring):** Explicitly marked at every UI boundary, export header, and API metadata field (`is_simulated: true`), with 7-year Rule 4 audit chains independently checkpointed in `audit_hash_roots`.

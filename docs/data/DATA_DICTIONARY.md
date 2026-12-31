@@ -15,7 +15,7 @@
 | `NON_PII_CONFIG` | Public/seed fiduciary & localized purpose metadata | Safe across UI/API/exports |
 | `LIFECYCLE_METADATA` | Consent statuses, timestamps, hashed notice snapshots | Safe in citizen exports & pseudonymous audit logs |
 | `CRYPTO_PROOF` | SHA-256 hashes, Ed25519 signatures, TX refs | Safe & required in Screen 4 verification/exports |
-| `SECRET_REF` | Name of env var (e.g., `WEBHOOK_SECRET_RELIANCE`), NEVER raw secret value | Config metadata only |
+| `SECRET_REF` | Name of env keyring var (e.g., `WEBHOOK_OUTBOUND_KEYS_RELIANCE`), NEVER raw secret value | Config metadata only |
 
 ---
 
@@ -49,8 +49,11 @@
 | `name` | `VARCHAR(120)` | NO | — | `NON_PII_CONFIG` | Display name (`'Reliance — Jio / Retail (Simulator)'`) |
 | `category` | `VARCHAR(80)` | NO | — | `NON_PII_CONFIG` | Sector category (`'Telecom & Retail'`) |
 | `webhook_url` | `VARCHAR(255)` | NO | — | `NON_PII_CONFIG` | Allowlisted simulator callback endpoint (`'http://fiduciary-simulator:8001/mock/reliance/webhook/consent'`) |
-| `signing_key_ref` | `VARCHAR(64)` | NO | — | `SECRET_REF` | Env var key name (`'WEBHOOK_SECRET_RELIANCE'`), NEVER the secret string |
-| `dpdp_score` | `INTEGER` | NO | `CHECK (0..100)` | `NON_PII_CONFIG` | Fiduciary posture baseline score (`68`) |
+| `outbound_signing_key_ref` | `VARCHAR(64)` | NO | — | `SECRET_REF` | Env keyring ref for Consent Manager → Fiduciary signatures (`'WEBHOOK_OUTBOUND_KEYS_RELIANCE'`) |
+| `inbound_signing_key_ref` | `VARCHAR(64)` | NO | — | `SECRET_REF` | Env keyring ref for Fiduciary ACK → Consent Manager verification (`'WEBHOOK_INBOUND_KEYS_RELIANCE'`) |
+| `active_outbound_kid` | `VARCHAR(48)` | NO | `FK -> webhook_key_states.kid` | `NON_PII_CONFIG` | Active outbound key identifier (`'rel-out-2027-01'`) |
+| `active_inbound_kid` | `VARCHAR(48)` | NO | `FK -> webhook_key_states.kid` | `NON_PII_CONFIG` | Active inbound ACK key identifier (`'rel-in-2027-01'`) |
+| `dpdp_score` | `INTEGER` | NO | `CHECK (0..100)` | `NON_PII_CONFIG` | Illustrative simulator baseline posture indicator (`68`, non-regulatory) |
 | `is_simulator` | `BOOLEAN` | NO | `true CHECK (is_simulator = true)` | `NON_PII_CONFIG` | Prototype guard ensuring only simulated fiduciaries exist |
 | `is_active` | `BOOLEAN` | NO | `true` | `NON_PII_CONFIG` | Integration enabled flag |
 | `created_at` / `updated_at` | `TIMESTAMPTZ` | NO | `now()` | `NON_PII_CONFIG` | Record audit timestamps |
@@ -66,6 +69,7 @@
 | `fiduciary_id` | `UUID` | NO | `FK -> fiduciaries.id ON DELETE RESTRICT` | `INTERNAL_ID` | Owning fiduciary |
 | `purpose_code` | `VARCHAR(64)` | NO | `UK (fiduciary_id, purpose_code)` | `NON_PII_CONFIG` | Machine code (`'RETAIL_PERSONALIZED_ADS'`) |
 | `data_type` | `VARCHAR(120)` | NO | — | `NON_PII_CONFIG` | High-level data category (`'Purchase History & Device Ad ID'`) |
+| `processing_basis` | `VARCHAR(32)` | NO | `'CONSENT' CHECK IN ('CONSENT','LEGITIMATE_USE','MANDATORY_SERVICE','STATUTORY_RETENTION')` | `NON_PII_CONFIG` | Legal ground governing processing; only `'CONSENT'` is revocable via withdrawal |
 | `localized_content` | `JSONB` | NO | — | `NON_PII_CONFIG` | Object keyed by `en`, `hi`, `mr` with `title`, `bullets[3]`, `withdrawal_consequence` |
 | `is_mandatory` | `BOOLEAN` | NO | `false` | `NON_PII_CONFIG` | `true` for `Active (Required)` core service; `false` for `Optional` |
 | `legal_hold_reason` | `VARCHAR(255)` | YES | — | `NON_PII_CONFIG` | Human explanation if statutory hold applies (`'TRAI & DoT Telecom Billing Retention'`) |
@@ -87,7 +91,8 @@
 | `id` | `UUID` | NO | `PK` | `INTERNAL_ID` | Consent record UUID |
 | `user_id` | `UUID` | NO | `FK -> users.id ON DELETE RESTRICT` | `INTERNAL_ID` | Pseudonymous citizen UUID |
 | `purpose_id` | `UUID` | NO | `FK -> consent_purposes.id ON DELETE RESTRICT`, `UK(user_id, purpose_id)` | `INTERNAL_ID` | Linked purpose |
-| `status` | `VARCHAR(32)` | NO | `CHECK IN ('NOT_GRANTED','GRANTED','WITHDRAWAL_REQUESTED','WITHDRAWN','EXPIRED')` | `LIFECYCLE_METADATA` | Legal consent status (`'GRANTED'`) |
+| `processing_basis` | `VARCHAR(32)` | NO | `CHECK IN ('CONSENT','LEGITIMATE_USE','MANDATORY_SERVICE','STATUTORY_RETENTION')` | `LIFECYCLE_METADATA` | Snapshotted legal basis ensuring withdrawal targets `'CONSENT'` only |
+| `status` | `VARCHAR(32)` | NO | `CHECK IN ('NOT_GRANTED','CONSENT_DENIED','GRANTED','WITHDRAWAL_REQUESTED','WITHDRAWN','EXPIRED')` | `LIFECYCLE_METADATA` | Legal consent status (`'GRANTED'` or `'CONSENT_DENIED'`) |
 | `processing_status` | `VARCHAR(24)` | NO | `CHECK IN ('NOT_STARTED','ACTIVE','PAUSED','STOPPED')` | `LIFECYCLE_METADATA` | Actual processing state (`'ACTIVE'`) |
 | `deletion_status` | `VARCHAR(32)` | NO | `'NONE' CHECK IN ('NONE','ELIGIBLE','DELETION_REQUESTED','DELETION_ACKNOWLEDGED','SIMULATED_DELETED','BLOCKED_BY_LEGAL_HOLD')` | `LIFECYCLE_METADATA` | Separate erasure lifecycle state |
 | `retention_status` | `VARCHAR(32)` | NO | `'STATUTORY_AUDIT_7YR' CHECK IN ('NONE','STATUTORY_AUDIT_7YR','FIDUCIARY_LEGAL_HOLD','EXPIRED_PURGE_ELIGIBLE')` | `LIFECYCLE_METADATA` | Legal retention state |
@@ -113,16 +118,22 @@
 | `user_id` | `UUID` | NO | `FK -> users.id ON DELETE RESTRICT` | `INTERNAL_ID` | Pseudonymous citizen UUID |
 | `fiduciary_id` | `UUID` | NO | `FK -> fiduciaries.id ON DELETE RESTRICT` | `INTERNAL_ID` | Target fiduciary UUID |
 | `user_consent_id` | `UUID` | NO | `FK -> user_consents.id ON DELETE RESTRICT` | `INTERNAL_ID` | Target consent row |
+| `transferee_fiduciary_id` | `UUID` | YES | `FK -> fiduciaries.id ON DELETE RESTRICT` | `INTERNAL_ID` | Transferee Data Fiduciary ID for Rule 4 Item 3(c) sharing logs |
 | `correlation_id` | `UUID` | NO | `INDEX` | `INTERNAL_ID` | End-to-end trace ID linking UI tap -> Outbox -> Simulator ACK |
 | `idempotency_key` | `VARCHAR(128)` | NO | `UK` | `INTERNAL_ID` | Prevents duplicate transition writes |
-| `action` | `VARCHAR(48)` | NO | `CHECK IN ('CONSENT_GRANTED','WITHDRAWAL_REQUESTED','WITHDRAWAL_ACKNOWLEDGED','PROCESSING_STOPPED','DELETION_REQUESTED','DELETION_ACKNOWLEDGED','DELETION_BLOCKED_BY_LEGAL_HOLD','WEBHOOK_RETRY_FAILED','LEGAL_HOLD_RELEASED')` | `LIFECYCLE_METADATA` | Explicit domain action |
-| `reason_code` | `VARCHAR(32)` | YES | `CHECK IN ('NO_LONGER_NEEDED','PRIVACY_CONCERN','EXCESSIVE_PROFILING','PREFER_ALTERNATIVE','OTHER')` | `NON_PII_CONFIG` | Fixed non-PII withdrawal reason enum (zero free-text PII trap) |
+| `action` | `VARCHAR(48)` | NO | `CHECK IN ('CONSENT_GRANTED','CONSENT_DENIED','WITHDRAWAL_REQUESTED','WITHDRAWAL_ACKNOWLEDGED','PROCESSING_STOPPED','DELETION_REQUESTED','DELETION_ACKNOWLEDGED','DELETION_BLOCKED_BY_LEGAL_HOLD','DATA_SHARING_RECORDED','WEBHOOK_RETRY_FAILED','LEGAL_HOLD_RELEASED')` | `LIFECYCLE_METADATA` | Explicit domain action covering Rule 4 given/denied/withdrawn/sharing records |
+| `processing_basis` | `VARCHAR(32)` | NO | `CHECK IN ('CONSENT','LEGITIMATE_USE','MANDATORY_SERVICE','STATUTORY_RETENTION')` | `LIFECYCLE_METADATA` | Legal basis active at event creation |
+| `reason_code` | `VARCHAR(32)` | YES | `CHECK IN ('NO_LONGER_NEEDED','PRIVACY_CONCERN','EXCESSIVE_PROFILING','PREFER_ALTERNATIVE','OTHER')` | `NON_PII_CONFIG` | Fixed non-PII withdrawal/denial reason enum (zero free-text PII trap) |
+| `notice_snapshot_hash` | `VARCHAR(64)` | NO | — | `CRYPTO_PROOF` | SHA-256 of fiduciary notice preceding/accompanying this event (Rule 4 Item 3(b)) |
+| `notice_lang` | `VARCHAR(5)` | NO | `'en' CHECK IN ('en','hi','mr')` | `LIFECYCLE_METADATA` | Language of notice presented at event time |
+| `sharing_metadata` | `JSONB` | YES | — | `LIFECYCLE_METADATA` | Minimized non-PII sharing record `{source_slug, transferee_slug, data_categories, purpose_code}` |
 | `before_state` | `JSONB` | NO | — | `LIFECYCLE_METADATA` | Snapshot `{consent_status, processing_status, deletion_status}` before event |
 | `after_state` | `JSONB` | NO | — | `LIFECYCLE_METADATA` | Snapshot after event |
 | `webhook_status` | `VARCHAR(24)` | NO | `CHECK IN ('NOT_APPLICABLE','PENDING','DISPATCHED','RETRYING','ACKNOWLEDGED','FAILED_DLQ')` | `LIFECYCLE_METADATA` | Webhook delivery state at event creation |
 | `simulator_tx_ref` | `VARCHAR(64)` | YES | — | `CRYPTO_PROOF` | Fiduciary simulator transaction reference (`'SIM-REL-20270118-9F2A'`) |
 | `prev_event_hash` | `VARCHAR(64)` | NO | `'0'*64` for user's `user_chain_seq = 1` | `CRYPTO_PROOF` | SHA-256 of user's preceding `audit_events` row |
 | `event_hash` | `VARCHAR(64)` | NO | `UK` | `CRYPTO_PROOF` | SHA-256 over canonical JSON payload including `prev_event_hash` |
+| `anchor_root_id` | `UUID` | YES | `FK -> audit_hash_roots.id ON DELETE RESTRICT` | `CRYPTO_PROOF` | Independent signed root checkpoint anchoring this event |
 | `retention_until` | `TIMESTAMPTZ` | NO | `created_at + 7 years` | `LIFECYCLE_METADATA` | Statutory 7-year Consent Manager record retention |
 | `created_at` | `TIMESTAMPTZ` | NO | `now()` | `LIFECYCLE_METADATA` | Immutable creation timestamp |
 
@@ -141,3 +152,9 @@
 
 ### 9. `admin_operators` (Supporting Admin Console RBAC)
 * `id (UUID PK)`, `username (VARCHAR(64) UK)`, `password_hash (VARCHAR(255) — Argon2id)`, `role (VARCHAR(24) CHECK IN ('DPO_VIEWER','AUDITOR','ADMIN'))`, `is_active (BOOLEAN)`, `last_login_at (TIMESTAMPTZ NULL)`, `created_at`.
+
+### 10. `audit_hash_roots` (Independent Hash-Root Anchoring — ADR-016)
+* `id (UUID PK)`, `anchor_scope (VARCHAR(16) CHECK IN ('PER_USER','GLOBAL_MERKLE'))`, `user_id (UUID NULL FK -> users.id ON DELETE RESTRICT)`, `max_user_chain_seq (BIGINT)`, `merkle_or_chain_root (VARCHAR(64) UK)`, `event_count (INTEGER)`, `ed25519_anchor_signature (TEXT)`, `key_id (VARCHAR(32))`, `external_anchor_ref (VARCHAR(128) NULL — WORM object-lock URI or transparency checkpoint ID)`, `retention_until (TIMESTAMPTZ)`, `anchored_at (TIMESTAMPTZ)`.
+
+### 11. `webhook_key_states` (Directional Webhook Keys & Rotation — ADR-015)
+* `kid (VARCHAR(48) PK, e.g. 'rel-out-2027-01')`, `fiduciary_id (UUID FK -> fiduciaries.id ON DELETE RESTRICT)`, `direction (VARCHAR(16) CHECK IN ('OUTBOUND','INBOUND'))`, `secret_env_ref (VARCHAR(64))`, `status (VARCHAR(24) CHECK IN ('ACTIVE','VERIFY_ONLY_GRACE','REVOKED'))`, `revocation_reason (VARCHAR(120) NULL)`, `activated_at (TIMESTAMPTZ)`, `rotated_at (TIMESTAMPTZ NULL)`, `revoked_at (TIMESTAMPTZ NULL)`.

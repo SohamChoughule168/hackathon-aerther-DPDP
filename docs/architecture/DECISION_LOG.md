@@ -15,8 +15,8 @@
 | **ADR-002** | Preserve 6 Blueprint API Endpoints + Supporting 4-Screen & Admin Namespaces | Accepted | API, Frontend, Admin, Simulator |
 | **ADR-003** | Keyed HMAC-SHA-256 (`phone_hash`) + Random UUIDv4 (`users.id`) for Data-Blindness | Accepted | Security, Database, Auth |
 | **ADR-004** | Multi-Dimensional Consent Lifecycle State Machine (5 Orthogonal Axes) | Accepted | Consent Engine, DB, UI, Simulator |
-| **ADR-005** | Transactional Outbox + HMAC-SHA-256 Signed Webhooks + Replay/Idempotency Controls | Accepted | Backend, Simulator, Reliability |
-| **ADR-006** | Deterministic, Explainable Privacy Health Score Formula | Accepted | Backend, Screen 1 UI |
+| **ADR-005** | Transactional Outbox + Separate Directional Webhook Keys (`kid`), Rotation & Compromise Handling | Accepted | Backend, Simulator, Security |
+| **ADR-006** | Deterministic, Bounded, Illustrative Privacy Exposure Index (Non-Regulatory) | Accepted | Backend, Screen 1 UI |
 | **ADR-007** | PostgreSQL 16 as Primary Database Target vs. SQLite Dev Mode | Accepted | DevOps, Backend, Testing |
 | **ADR-008** | Separate Citizen (`citizen-web`) and Supporting Admin (`admin-web`) Applications | Accepted | Frontend, Admin, Security |
 | **ADR-009** | Local Radix UI + Tailwind Primitives (Rejecting Blocked `shadcn` Skill) | Accepted | Frontend, Supply Chain Security |
@@ -24,6 +24,9 @@
 | **ADR-011** | Per-User SHA-256 Hash-Chained Audit Ledger, ReportLab PDF & Multi-Key Receipts | Accepted | Audit, Compliance, Screen 4 |
 | **ADR-012** | Citizen/Admin Session Isolation, CSRF Defense & IDOR Prevention | Accepted | Auth, API Security |
 | **ADR-013** | Preserving Append-Only Audit Trigger Against Demo Reset (`scripts/reset_demo_db.py`) | Accepted | Security, QA, Demo Ops |
+| **ADR-014** | Explicit `processing_basis` Model Scoping Consent Withdrawal Exclusively to `CONSENT` | Accepted | DPDP Law, Schema, API, UI |
+| **ADR-015** | Separate Inbound/Outbound Fiduciary Webhook Keys (`kid`), Rotation, Revocation & Compromise Runbook | Accepted | Security, Outbox, Simulator |
+| **ADR-016** | Rule 4 Seven-Year Record Completeness (`DENIED`, Notices, Sharing) & Independent Audit Hash-Root Anchoring | Accepted | Audit, Compliance, DB |
 
 ---
 
@@ -34,7 +37,7 @@
   1. Replace blueprint table names with Phase 1 names (`DataPrincipal`, etc.).
   2. Cram webhook retry logs, receipt signatures, AI scan records, and admin users into JSON blobs inside the 5 tables.
   3. Preserve the exact 5 blueprint tables (`users`, `fiduciaries`, `consent_purposes`, `user_consents`, `audit_events`) with all blueprint columns intact + production columns, and add strictly justified **Phase 2 Extension Tables**.
-* **Decision:** **Option 3.** The 5 blueprint tables are the canonical MVP core. Four Phase 2 Extension Tables are added (`consent_receipts`, `webhook_deliveries`, `notice_analyses`, `admin_operators`), plus an isolated simulator-owned table (`simulator_processing_records`) in a separate database schema (`simulator`) or separate database. Phase 1 docs remain preserved on disk for historical traceability, superseded by `ERD.md` and `DATA_DICTIONARY.md`.
+* **Decision:** **Option 3.** The 5 blueprint tables are the canonical MVP core. Six Phase 2/2.1 Extension Tables are added (`consent_receipts`, `webhook_deliveries`, `notice_analyses`, `admin_operators`, `audit_hash_roots`, `webhook_key_states`), plus an isolated simulator-owned schema (`simulator`). Phase 1 docs remain preserved on disk for historical traceability, superseded by `ERD.md` and `DATA_DICTIONARY.md`.
 * **Consequences:** 100% traceability to the team blueprint while supporting atomic transactional outbox delivery, receipt verification, non-mutating AI draft cards, and admin RBAC separation.
 
 ---
@@ -86,28 +89,28 @@
 
 ---
 
-## ADR-005: Transactional Outbox + HMAC-SHA-256 Signed Webhooks
+## ADR-005: Transactional Outbox + Separate Directional Webhook Keys (`kid`), Rotation & Compromise Handling
 
-* **Context:** If the backend commits a withdrawal in PostgreSQL and then attempts a synchronous HTTP call to the fiduciary simulator that fails or times out, database state and fiduciary state diverge, or retries create duplicate audit events.
+* **Context:** If the backend commits a withdrawal in PostgreSQL and then attempts a synchronous HTTP call to the fiduciary simulator that fails or times out, database state and fiduciary state diverge, or retries create duplicate audit events. Furthermore, sharing one symmetric webhook secret per fiduciary across both outbound requests and inbound ACK callbacks prevents independent direction-scoped key rotation or compromise isolation.
 * **Decision:**
   1. Inside a **single PostgreSQL ACID transaction**, `POST /api/consents/toggle` updates `user_consents`, appends an immutable `audit_events` record (with `webhook_status = PENDING`), and inserts a `webhook_deliveries` **outbox row** containing a unique `event_id` (nonce) and `idempotency_key`.
-  2. An asynchronous dispatcher worker (in-process FastAPI background worker / async queue for prototype; separate worker process in Docker) signs the canonical payload: `X-Webhook-Signature: t=<unix_ts>,v1=<hmac_sha256_hex(secret, f"{t}.{raw_body}")>`, plus `X-Webhook-Id` (UUID nonce) and `Idempotency-Key`.
-  3. Simulator verifies HMAC (constant-time `hmac.compare_digest`), checks `|now - t| <= 300s`, checks nonce cache (`X-Webhook-Id`), checks idempotency table, transitions its virtual processing record (`ACTIVE → PAUSED` on withdrawal, `PAUSED → DELETED` on deletion unless legal hold), and returns/dispatches a signed ACK receipt (`POST /api/webhooks/fiduciary-ack` or signed sync ACK envelope verified identically by Consent Manager).
+  2. Each fiduciary (`reliance`, `best`, `tata`) uses **strictly separate outbound keys** (Consent Manager signs → Fiduciary verifies) and **inbound keys** (Fiduciary signs ACK callback → Consent Manager verifies), identified explicitly via `X-Webhook-Key-Id: <kid>` and embedded in `X-Webhook-Signature: t=<unix_ts>,kid=<kid>,v1=<hmac_sha256_hex(secret_for_kid, f"{t}.{raw_body}")>`. Key lifecycles (`ACTIVE | VERIFY_ONLY_GRACE | REVOKED`) are governed per **ADR-015**.
+  3. Simulator verifies `kid` status (`ACTIVE`/`VERIFY_ONLY_GRACE`, rejecting `REVOKED` with `401 KEY_REVOKED`), HMAC (`hmac.compare_digest`), `|now - t| <= 300s`, `X-Webhook-Id` nonce cache, and idempotency key, transitions its virtual processing record (`ACTIVE → PAUSED` on withdrawal, `PAUSED → DELETED` on deletion unless legal hold), and signs its ACK with its **inbound** `ACTIVE` key.
   4. Retry policy: Exponential backoff + jitter (`2s, 8s, 30s, 120s, 300s`, max 5 attempts) → `FAILED_DLQ` with manual retry trigger in Admin Console.
 
 ---
 
-## ADR-006: Deterministic, Explainable Privacy Health Score
+## ADR-006: Deterministic, Bounded, Illustrative Privacy Exposure Index (Non-Regulatory)
 
-* **Context:** The blueprint illustrates `72/100` as sample demo data. Hardcoding `72` violates engineering honesty and hides citizen control feedback when consents are withdrawn.
-* **Decision:** Compute the score deterministically on the backend from live state (`0` to `100`, clamped):
-  $$\text{Score} = \text{clamp}\left(100 - \sum P_{\text{optional}} - \sum P_{\text{risk}} - \sum P_{\text{pending\_ack}},\ 0,\ 100\right)$$
-  * Base: `100`
-  * Active Optional Consent Penalty: `-4` points per enabled optional purpose (`is_mandatory = false` AND `consent_status = GRANTED`)
-  * Risk Flag Penalty (applied only when the risky purpose is `ACTIVE` or `WITHDRAWAL_REQUESTED`, NOT once `WITHDRAWN`/`STOPPED`): `-8` per `HIGH`/`CRITICAL` risk purpose, `-4` per `MEDIUM` risk purpose
-  * Unresolved Withdrawal Friction Penalty: `-5` per consent stuck in `FAILED_DLQ` or `WITHDRAWAL_REQUESTED` past retry threshold
-  * Legal Hold (`is_mandatory = true` or statutory hold): `0` penalty (cannot be blamed on citizen choice, though surfaced visually for transparency)
-* **Verification on Seeded Demo State:** With 3 seeded optional marketing/analytics consents enabled (`3 × -4 = -12`) + 2 active risky optional purposes (`2 × -8 = -16`), `100 - 12 - 16 = 72/100`! When the citizen revokes Reliance's risky optional marketing consent (`-4 - 8 = -12` penalty removed), the score rises deterministically from **72 → 84/100**, creating an immediate, mathematically truthful demo moment!
+* **Context:** The blueprint illustrates `72/100` as sample demo data. Using the term "Privacy Health Score" can mislead citizens into treating an internal heuristic as an official DPDP compliance rating, and higher exposure scores must unambiguously decrease when optional tracking is withdrawn.
+* **Decision:** Rename the metric to **Illustrative Privacy Exposure Index** (`privacy_exposure_index`, bounded integer `[0, 100]`, `0 = lowest modeled exposure`, `100 = highest modeled exposure`, `is_regulatory_metric: false`), computed deterministically on the backend:
+  $$\text{Privacy Exposure Index} = \text{clamp}\left(4 \cdot N_{\text{optional\_active}} + 8 \cdot N_{\text{high\_risk\_active}} + 4 \cdot N_{\text{med\_risk\_active}} + 5 \cdot N_{\text{dlq}},\ 0,\ 100\right)$$
+  * Active Optional Consent (`processing_basis = 'CONSENT'` AND `consent_status = 'GRANTED'`): `+4` exposure points per purpose.
+  * Active High/Critical Risk Flag (`processing_status IN ('ACTIVE', 'PAUSED')`): `+8` exposure points per purpose.
+  * Active Medium Risk Flag (`processing_status IN ('ACTIVE', 'PAUSED')`): `+4` exposure points per purpose.
+  * Unresolved Withdrawal Friction (`FAILED_DLQ` or stuck `WITHDRAWAL_REQUESTED` > 60s): `+5` exposure points per purpose.
+  * `LEGITIMATE_USE` / `MANDATORY_SERVICE` / `STATUTORY_RETENTION`: `0` discretionary exposure weight (surfaced visually for transparency, non-toggleable).
+* **Seeded Calibration & Blueprint Mapping:** On the seeded demo baseline (`3` active optional consents `× 4 = 12`, `2` active high-risk optional `× 8 = 16`, `0` DLQ), the **Privacy Exposure Index = `28 / 100`** (which equals `100 - 72` against the blueprint's `72/100` inverse sample control figure). When the citizen withdraws Reliance Retail Loyalty (`-4 - 8 = -12`), the **Privacy Exposure Index drops deterministically from `28 → 16 / 100`**. Both UI and OpenAPI explicitly disclose that this index is illustrative and non-regulatory.
 
 ---
 
@@ -117,7 +120,7 @@
 * **Evaluation:**
   * **PostgreSQL 16** supports native `UUID`, `JSONB`, `TIMESTAMPTZ`, `CHECK`/`ENUM` constraints, `SELECT ... FOR UPDATE SKIP LOCKED` (needed for atomic hash-chain sequencing and outbox workers), and strict `ON DELETE RESTRICT` enforcement.
   * **SQLite** lacks `SELECT ... FOR UPDATE`, coerces UUIDs/JSON/datetimes loosely, disables FK constraints unless `PRAGMA foreign_keys=ON` is executed per connection, and breaks concurrency under simultaneous FastAPI + background worker + Playwright E2E writes (`database is locked`).
-* **Decision:** **PostgreSQL 16 via Docker Compose is mandatory for development, CI, and staging.** SQLite may only be used for isolated, in-memory domain logic unit tests (e.g., testing Privacy Health Score math or Pydantic validators), NEVER for migration verification, concurrency/outbox tests, or demo environments.
+* **Decision:** **PostgreSQL 16 via Docker Compose is mandatory for development, CI, and staging.** SQLite may only be used for isolated, in-memory domain logic unit tests (e.g., testing Privacy Exposure Index math or Pydantic validators), NEVER for migration verification, concurrency/outbox tests, or demo environments.
 
 ---
 
@@ -137,24 +140,25 @@
 
 ---
 
-## ADR-010: Backend-Only Gemini Multimodal Pipeline & Non-Mutating Draft Cards
+## ADR-010: Backend-Only Gemini Multimodal Pipeline (Fail-Closed Privacy & Non-Mutating Draft Cards)
 
-* **Context:** Privacy notices uploaded by citizens may contain personal data (if a citizen screenshots an active checkout/KYC page) and adversarial text (prompt injection inside malicious merchant pages).
+* **Context:** Privacy notices uploaded by citizens may contain personal data and adversarial text. Allowing fallback transmission of unmasked images/text if OCR/scrubbing fails, or routing real personal uploads to a non-ZDR free-tier LLM endpoint, violates `data-minimization`.
 * **Decision:**
   1. Browser uploads file (`PNG`, `JPG`, `WEBP`, `PDF`, max 5 MB) or pasted text (max 30,000 chars) directly to FastAPI `POST /api/notice/analyze`. Never expose `GEMINI_API_KEY` to Next.js.
-  2. FastAPI validates magic bytes, streams multipart uploads via bounded `request.stream()` directly into RAM `io.BytesIO` (bypassing Starlette `UploadFile`'s 1 MB `/tmp` disk spooler), strips EXIF metadata, enforces `OCR_PII_MASKING_ENABLED=true` whenever binary screenshot/PDF uploads are enabled (rejecting binary uploads with `503 FEATURE_DISABLED_OCR_REQUIRED` if OCR masking is off), and runs two-pass regex PII redaction (covering Latin & Devanagari numerals) both pre-Gemini and post-Gemini before DB insert.
-  3. Prompt isolates untrusted content inside `<untrusted_notice_document>` delimiters, enforces `response_schema` strict JSON via `google-genai` SDK (`gemini-2.5-flash` default pinned model, configurable via env), separates `evidence_quote` from `interpretation`, enforces confidence gating (`requires_human_review = true` if confidence < 0.70 or risk > 0.70), and returns a **Reviewable Draft Card** (`status = DRAFT_REVIEW_ONLY`) that **never modifies `user_consents`**.
+  2. **Fail-Closed Privacy Gate:** FastAPI streams multipart uploads via bounded `request.stream()` directly into RAM `io.BytesIO`, strips EXIF metadata, and executes mandatory local regex + OCR PII masking. **If PII scrubbing or OCR masking fails, throws, or is unavailable (`OCR_PII_MASKING_ENABLED=false`), the endpoint MUST fail closed (`503 AI_PRIVACY_GUARD_UNAVAILABLE`) — NEVER forward unmasked original documents to Gemini.**
+  3. **Fail-Closed Provider Privacy Gate:** When `GEMINI_TIER_MODE == "hackathon_synthetic_demo"` (where Google free-tier prompts may be logged/reviewed) OR `AI_DPA_VERIFIED != true`, external Gemini calls for user-uploaded documents/arbitrary text are **strictly blocked (`503 AI_PROVIDER_PRIVACY_REQUIREMENTS_UNMET`)**. Only built-in static `sample_preset` synthetic fixtures (or pre-scrubbed synthetic test cases inside an explicit non-production `SYNTHETIC_DEMO_ONLY` sandbox flag) may execute externally; live user uploads require `paid_api`/`vertex_zdr` + `AI_DPA_VERIFIED=true`.
+  4. Prompt isolates untrusted content inside `<untrusted_notice_document>` delimiters, enforces `response_schema` strict JSON via `google-genai` SDK (`gemini-2.5-flash`), re-runs `pii_scrubber` post-Gemini, separates `evidence_quote` from `interpretation`, applies confidence gating (`< 0.70` or risk `> 0.70`), and returns a **Reviewable Draft Card** (`DRAFT_REVIEW_ONLY`) that **never modifies `user_consents`**.
 
 ---
 
 ## ADR-011: Per-User SHA-256 Hash-Chained Audit Ledger, ReportLab PDF & Multi-Key Receipts
 
-* **Context:** Screen 4 provides downloadable JSON and PDF consent histories with receipt integrity verification. Global hash chains break per-user verification across concurrent citizens, and HTML-to-PDF renderers (WeasyPrint) risk SSRF/file disclosure (`/proc/self/environ`).
+* **Context:** Screen 4 provides downloadable JSON and PDF consent histories with receipt integrity verification, and DPDP Rules First Schedule Part B Items 3 & 4 mandate 7-year retention of consents given/denied/withdrawn, notices, and sharing records.
 * **Decision:**
-  * Partition `audit_events` hash chaining **per-user** (`(user_id, user_chain_seq)` locked via `SELECT id FROM users WHERE id = :uid FOR UPDATE`). Each row computes `event_hash = SHA256(canonical_json({id, user_id, user_chain_seq, prev_event_hash, fiduciary_id, user_consent_id, correlation_id, idempotency_key, action, before_state, after_state, webhook_status, created_at}))`. Rows are append-only (`REVOKE UPDATE, DELETE` + DB trigger).
-  * Each consent transition issues a `consent_receipts` record signed with **Ed25519** (`RECEIPT_ED25519_PRIVATE_KEY` + `key_id`). `AuditExportJson` exports `receipt_public_keys: {key_id: public_key}` so historical receipts verify offline across key rotations, plus all canonical fields in `AuditTimelineItem`.
-  * PDF generation uses **ReportLab** (programmatic drawing, zero HTML/CSS parsing, zero URL fetcher), eliminating XSS-in-PDF and SSRF risks, capped at 500 rows per sync export.
-  * **Explicit Proof Boundary:** An exported receipt proves **(a)** the exact timestamped instruction issued via the Consent Manager, **(b)** the notice snapshot hash present at decision time, **(c)** that the user's log chain has not been altered since creation, and **(d)** whether a simulated fiduciary webhook ACK was cryptographically verified. It **does NOT prove** actual real-world database erasure at external Reliance, BEST, or Tata servers, nor does it constitute a DPBI-certified legal order.
+  * Partition `audit_events` hash chaining **per-user** (`(user_id, user_chain_seq)` locked via `SELECT id FROM users WHERE id = :uid FOR UPDATE`). Every event captures `action` (`CONSENT_GRANTED`, `CONSENT_DENIED`, `WITHDRAWAL_*`, `PROCESSING_STOPPED`, `DELETION_*`, `DATA_SHARING_RECORDED`), `notice_snapshot_hash` + `notice_lang`, optional `transferee_fiduciary_id` + non-PII `sharing_metadata`, and computes `event_hash = SHA256(canonical_json(...))`.
+  * Each consent decision/transition issues a `consent_receipts` record signed with **Ed25519** (`RECEIPT_ED25519_PRIVATE_KEY` + `key_id`). `AuditExportJson` exports `receipt_public_keys: {key_id: public_key}` and `anchor_proof` (governed by **ADR-016**).
+  * PDF generation uses **ReportLab** (programmatic drawing, zero HTML/CSS parsing, zero URL fetcher), capped at 500 rows per sync export.
+  * **Explicit Proof Boundary:** Proves exact timestamped consent instructions, accompanying notice hash, unbroken per-user hash chain anchored to `audit_hash_roots`, and simulated fiduciary ACK signatures; does **not** prove real-world enterprise database deletion or DPBI registration.
 
 ---
 
@@ -171,7 +175,32 @@
 
 ## ADR-013: Preserving Append-Only Audit Trigger Against Demo Reset
 
-* **Context:** `ERD.md` enforces `REVOKE UPDATE, DELETE` + `BEFORE UPDATE OR DELETE` trigger on `audit_events` for role `aether_app`, while QA and the 3-minute demo require resetting seeded state (`72/100`).
+* **Context:** `ERD.md` enforces `REVOKE UPDATE, DELETE` + `BEFORE UPDATE OR DELETE` trigger on `audit_events` for role `aether_app`, while QA and the 3-minute demo require resetting seeded state (`28/100` illustrative Privacy Exposure Index; inverse `72/100` blueprint sample).
 * **Decision:** Never weaken `aether_app` DB permissions or disable the immutability trigger in application code. Instead:
   1. Clean CI/E2E wipes run via a dedicated external owner-privilege script (`scripts/reset_demo_db.py`) in `local`/`test` environments outside `services/api` runtime credentials (`aether_app`).
   2. Runtime `POST /api/admin/demo/reset` (`ADMIN` role, strictly gated on `APP_ENV in ('local','test') and DEMO_MODE_ENABLED`) provisions a fresh deterministic demo profile/reset without granting `aether_app` `UPDATE`/`DELETE` rights on `audit_events`.
+
+---
+
+## ADR-014: Explicit `processing_basis` Model Scoping Withdrawal to `CONSENT`
+
+* **Context:** Under DPDP Act 2023 Sections 6 & 7 and Section 8(7), not all personal data processing relies on consent. Treating mandatory service delivery, Section 7 legitimate uses, and statutory legal retention uniformly as "consent" leads to invalid withdrawal semantics.
+* **Decision:** Every `consent_purposes` and `user_consents` record explicitly declares `processing_basis ∈ {'CONSENT', 'LEGITIMATE_USE', 'MANDATORY_SERVICE', 'STATUTORY_RETENTION'}` (`is_mandatory = false` only for `CONSENT`). `POST /api/consents/toggle` (`WITHDRAW` / `DENY`) MUST verify `processing_basis == 'CONSENT'`, rejecting non-consent bases (`422 INVALID_PROCESSING_BASIS_FOR_WITHDRAWAL`) with exact statutory/service justification so withdrawal strictly affects processing grounded in that consent.
+
+---
+
+## ADR-015: Directional Fiduciary Webhook Keys (`kid`), Rotation, Revocation & Compromise Handling
+
+* **Context:** A single shared secret per fiduciary conflates outbound trust with inbound callback trust and lacks smooth rotation or compromise containment.
+* **Decision:**
+  * Maintain **separate keyrings** per fiduciary and direction (`OUTBOUND` vs `INBOUND`) in `webhook_key_states` (`kid`, `fiduciary_id`, `direction`, `status ∈ {'ACTIVE', 'VERIFY_ONLY_GRACE', 'REVOKED'}`).
+  * Every webhook carries `X-Webhook-Key-Id: <kid>` and `X-Webhook-Signature: t=<unix>,kid=<kid>,v1=<hex>`. Senders sign exclusively with `ACTIVE` `kid`; receivers verify against `ACTIVE` or `VERIFY_ONLY_GRACE` `kid` for that exact `(fiduciary_slug, direction)` pair and reject `REVOKED` with `401 KEY_REVOKED`.
+  * **Rotation:** Introduce new `kid_new` (`ACTIVE`), move `kid_old` to `VERIFY_ONLY_GRACE` for 24h, then transition `kid_old` to `REVOKED`.
+  * **Emergency Compromise Runbook:** (1) Immediately revoke compromised `kid` (`status = REVOKED`, zero grace); (2) Pause affected fiduciary outbox dispatch (`DELIVERIES_PAUSED_KEY_COMPROMISE`) keeping citizen intents safe in `WITHDRAWAL_REQUESTED`; (3) Inject replacement out-of-band key (`ACTIVE`); (4) Re-sign queued outbox rows preserving original `Idempotency-Key` and verify recent events against `audit_hash_roots`.
+
+---
+
+## ADR-016: Independent Audit Hash-Root Anchoring & Rule 4 Record Completeness
+
+* **Context:** An internal PostgreSQL hash chain alone cannot detect full-database history rewrites if privileged DB access is ever compromised. Additionally, DPDP Rules First Schedule Part B Items 3(a)–(c) explicitly require 7-year records of consents given/denied/withdrawn, notices, and transferee sharing.
+* **Decision:** Add Phase 2.1 extension table `audit_hash_roots` storing periodic and on-export Ed25519-signed chain/Merkle root checkpoints (`user_id`, `max_user_chain_seq`, `merkle_or_chain_root`, `ed25519_anchor_signature`, `external_anchor_ref` targeting append-only WORM/object-lock storage or citizen-held anchor proof). `GET /api/audit/verify-chain/{user_id}`, `GET /api/audit/receipts/{id}/verify`, and `AuditExportJson` verify internal chain continuity **plus** independent anchor root consistency.

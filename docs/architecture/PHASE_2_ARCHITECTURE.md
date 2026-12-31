@@ -130,11 +130,14 @@ flowchart LR
 | `ADMIN_JWT_SIGNING_SECRET` | `services/api` | Secret (Critical) | Distinct HS256 signing key for Admin RBAC JWT (`aud: aether-admin`) |
 | `RECEIPT_ED25519_PRIVATE_KEY` | `services/api` | Secret (Critical) | PEM/hex private key for signing export receipts (`key_id` versioned) |
 | `RECEIPT_ED25519_PUBLIC_KEYS_JSON` | `services/api` | Public Verify Map | JSON map `{key_id: public_key}` exported for multi-key offline verification |
-| `WEBHOOK_SECRET_RELIANCE` / `_BEST` / `_TATA` | `services/api` + `fiduciary-simulator` | Secret (Per-Tenant) | Out-of-band HMAC-SHA-256 shared secrets per simulator |
+| `AUDIT_ANCHOR_WORM_URI` | `services/api` | Config | Optional independent append-only anchor sink (WORM bucket/local mirror) for `audit_hash_roots` |
+| `WEBHOOK_OUTBOUND_KEYS_RELIANCE` / `_BEST` / `_TATA` | `services/api` + `fiduciary-simulator` | Secret (Per-Tenant Outbound) | JSON keyring `{kid: secret}` for Consent Manager → Fiduciary signatures |
+| `WEBHOOK_INBOUND_KEYS_RELIANCE` / `_BEST` / `_TATA` | `services/api` + `fiduciary-simulator` | Secret (Per-Tenant Inbound) | JSON keyring `{kid: secret}` for Fiduciary ACK → Consent Manager verification |
 | `GEMINI_API_KEY` | `services/api` ONLY | Secret | Google Gemini API key (never in `apps/*`) |
 | `GEMINI_MODEL_ID` | `services/api` | Config | Pinned model (`gemini-2.5-flash`) |
-| `GEMINI_TIER_MODE` | `services/api` | Config | `hackathon_synthetic_demo | paid_api | vertex_zdr` |
-| `OCR_PII_MASKING_ENABLED` | `services/api` | Config | Mandatory `true` when binary image/PDF scanner uploads are active |
+| `GEMINI_TIER_MODE` | `services/api` | Config | `hackathon_synthetic_demo \| paid_api \| vertex_zdr` |
+| `AI_DPA_VERIFIED` | `services/api` | Config | Fail-closed gate (`true` required for user uploads on `paid_api`/`vertex_zdr`; `false` blocks external user uploads) |
+| `OCR_PII_MASKING_ENABLED` | `services/api` | Config | Mandatory `true` (`false` triggers fail-closed `503` on binary/non-preset scans) |
 | `CORS_ALLOWED_ORIGINS` | `services/api` | Config | Explicit comma-separated frontend origins (never `*`) |
 | `NEXT_PUBLIC_API_BASE_URL` | `citizen-web`, `admin-web` | Public Config | Backend REST API origin |
 | `DEMO_MODE_ENABLED` | `services/api`, `citizen-web` | Config (`true` in demo) | Controls 1-click demo login & demo reset (`false` in non-demo envs) |
