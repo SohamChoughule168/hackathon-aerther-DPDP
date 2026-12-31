@@ -59,9 +59,9 @@ try {
     # Set for this process only (Scope = Process), does not persist
     $env:OPENCODE_FLAGS = $newFlags
 
-    Write-Host "==============================================" -ForegroundColor Cyan
-    Write-Host "  AETHER '27 — OpenCode Workspace Launcher" -ForegroundColor Cyan
-    Write-Host "==============================================" -ForegroundColor Cyan
+    Write-Host "==========================================" -ForegroundColor Cyan
+    Write-Host "  AETHER '27 - OpenCode Workspace Launcher" -ForegroundColor Cyan
+    Write-Host "==========================================" -ForegroundColor Cyan
     Write-Host ""
     Write-Host "Project directory: $scriptDir" -ForegroundColor Yellow
     Write-Host "OpenCode version:  v2.5.1 (existing global installation)" -ForegroundColor Yellow
