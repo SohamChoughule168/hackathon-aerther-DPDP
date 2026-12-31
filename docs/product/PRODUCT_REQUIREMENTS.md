@@ -6,8 +6,8 @@
 **Author:** Technical Product Lead & `aether-architect`
 
 > [!IMPORTANT]
-> **Blueprint Source Traceability Notice**
-> The original source PDF (`Citizen-First DPDP Consent Manager — Team Blueprint (Aether' 27).pdf`) was searched for across the workspace root and `docs/` and is **not yet present inside the repository** (also confirmed missing in `docs/agent-guides/PHASE_2_READINESS.md`). This PRD uses the complete product specification, four screens, five core tables, API routes, simulated fiduciaries, execution window, and three-minute demo flow reproduced from the Phase 2 blueprint mandate as the authoritative working baseline. The source PDF must still be copied to `docs/blueprint/` when available.
+> **Blueprint Source Traceability Notice (Verified)**
+> The original 12-page source PDF ([Citizen-First DPDP Consent Manager — Team Blueprint (Aether' 27).pdf](file:///c:/Users/Sahil/OneDrive/Desktop/hackathon%20project/docs/blueprint/Citizen-First%20DPDP%20Consent%20Manager%20%E2%80%94%20Team%20Blueprint%20(Aether'%2027).pdf)) has been copied into `docs/blueprint/` and inspected across all 12 pages. Screen 1–4 journeys, the 5 core tables, 6 core API routes, 3 simulated fiduciaries (Reliance, BEST, Tata), 25-day build window, and 3-minute demo flow match the blueprint while hardening regulatory accuracy (e.g. non-regulatory `Privacy Exposure Index`, orthogonal `processing_basis`/`service_criticality`/`retention_constraint`, Section 7(a) `INDICATE_NON_CONSENT`, and honest simulator/withdrawal semantics).
 
 > [!NOTE]
 > **Prototype Boundary Disclosure**
@@ -47,7 +47,7 @@ Per `blueprint-first` and `separate-apps` rules, the citizen MVP consists strict
 * **Required Elements:**
   * Persistent **Prototype & Simulator Disclosure Banner** ("Simulated DPDP Prototype — Not a Registered Consent Manager; Reliance, BEST & Tata integrations are local simulators").
   * **Illustrative Privacy Exposure Index** (`0–100`, non-regulatory) calculated deterministically via documented backend formula (see Section 5), showing interactive breakdown tooltip ("Why is my exposure index 28/100?") and explicitly stating that lower values reflect reduced optional/risk-flagged exposure rather than statutory compliance certification.
-  * **Summary Metrics Bar:** Total connected simulated fiduciaries (`3`), active optional consents enabled, active risk flags, active legal holds (with non-consent `LEGITIMATE_USE` / `MANDATORY_SERVICE` / `STATUTORY_RETENTION` items separated cleanly).
+  * **Summary Metrics Bar:** Total connected simulated fiduciaries (`3`), active optional consents enabled, active risk flags, active legal holds (with orthogonal `processing_basis`, `service_criticality`, and `retention_constraint` separated cleanly).
   * **Three Simulated Fiduciary Cards:**
     1. **Reliance** (*Jio / Retail Ecosystem*)
     2. **BEST** (*Transit / Power Ecosystem*)
@@ -61,9 +61,9 @@ Per `blueprint-first` and `separate-apps` rules, the citizen MVP consists strict
   * **Company Identity & Simulated Integration Status Badge** (e.g., `Simulated Webhook Online`, last ACK timestamp, fiduciary DPDP posture score).
   * **Mini Interactive Data-Flow Visualization** (`@xyflow/react` / React Flow): Citizen Consent Manager → Purpose Category → Processing Status (`ACTIVE` / `PAUSED` / `STOPPED`) → Retention/Simulator State (`ACTIVE` / `PAUSED` / `DELETED` / `LEGAL_HOLD`), with keyboard-accessible node inspection and text fallback list for screen readers.
   * **Purpose & Permission Cards** categorized explicitly into:
-    * `Active (Required)` — core service delivery (`MANDATORY_SERVICE`) or DPDP Act Section 7 legitimate uses (`LEGITIMATE_USE`); withdrawal/denial via toggle is rejected (`422 INVALID_PROCESSING_BASIS_FOR_WITHDRAWAL`) with explicit explanation of service or legal consequence (DPDP Sec 6(5) / Sec 7).
-    * `Optional` — strictly `processing_basis = 'CONSENT'`, toggleable (`Grant Consent` / `Deny Consent` / `Withdraw Consent`) with one-tap parity (DPDP Sec 6(4)). Withdrawal affects **only** processing grounded in that specific consent.
-    * `Legal Hold` — statutory retention notice (`STATUTORY_RETENTION`) showing exact record category, legal basis, retention expiry date, and why erasure cannot bypass law (DPDP Sec 8(7)).
+    * `Active (Required)` — service-essential purposes (`service_criticality = ESSENTIAL_FOR_SERVICE`) grounded in DPDP Sec 7 `LEGITIMATE_USE` (`SEC_7E_LEGAL_DUTY` for statutory telecom/electricity obligations, which reject unilateral toggle with `422 NON_DISCRETIONARY_STATUTORY_GROUND`, OR `SEC_7A_VOLUNTARY` for voluntary pass provision where the citizen CAN express non-consent via `INDICATE_NON_CONSENT` / `REQUEST_CESSATION` with documented pass-suspension consequence).
+    * `Optional` — strictly `processing_basis = 'CONSENT'`, `service_criticality = OPTIONAL`, toggleable (`Grant Consent` / `Deny Consent` / `Withdraw Consent`) with one-tap parity (DPDP Sec 6(4)). Withdrawal affects **only** processing grounded in that specific consent.
+    * `Legal Hold` — post-collection retention constraint (`retention_constraint = STATUTORY_RETENTION_HOLD`) showing exact record category, legal basis, retention expiry date, and why erasure cannot bypass law (DPDP Sec 8(7) — NEVER treated as a general processing basis).
     * `Risk Flag` — highlighted risky practices (e.g., cross-app profiling, precise background GPS).
   * **Three-Bullet Plain-Language Summary** per purpose, localized in **English, Hindi, and Marathi**.
   * **Explicit Action Semantics & Separate Lifecycle States:** Five distinct states are tracked independently (Consent Status, Processing Status, Deletion Request Status, Data Retention Status, and Webhook Delivery Status). Withdrawal button clearly reads **"Withdraw Consent & Stop Processing"** (and shows a notice: *"This instructs the simulated fiduciary to pause/stop processing for this purpose. It does NOT immediately erase records subject to legal retention."*). Separate **"Request Data Deletion"** action handles withdrawn eligible records (`WITHDRAWN` -> `DELETION_REQUESTED` -> `SIMULATED_DELETED` vs `BLOCKED_BY_LEGAL_HOLD`).
@@ -93,7 +93,7 @@ Per `blueprint-first` and `separate-apps` rules, the citizen MVP consists strict
 ### Screen 4 — Consent History & Export (`/history`)
 * **Purpose:** Auditable chronological ledger of consent instructions, fiduciary notices, sharing events, webhook proofs, anchored checkpoints, and machine-readable exports.
 * **Required Elements:**
-  * **Chronological Event Timeline** (newest first, filterable by fiduciary, action type, webhook status), covering Rule 4 First Schedule Part B Item 3 seven-year artefact categories: consents given, denied (`CONSENT_DENIED`), or withdrawn; preceding/accompanying notice hashes (`notice_snapshot_hash`); and non-PII transferee sharing references (`sharing_metadata`).
+  * **Chronological Event Timeline** (newest first, filterable by fiduciary, action type, webhook status), covering Rule 4 First Schedule Part B Item 3 seven-year artefact categories: consents given, denied (`CONSENT_DENIED`), withdrawn, or Sec 7(a) non-consent indicated (`SEC7A_NON_CONSENT_INDICATED`); full retrievable versioned notice records (`consent_notices` via `notice_version_id` + `notice_snapshot_hash`); and non-PII transferee sharing references (`sharing_metadata`).
   * **State-Transition Details:** Before/after `consent_status`, `processing_status`, `deletion_status`, `retention_status`, `processing_basis`, `correlation_id`, and timestamp (IST `DD/MM/YYYY HH:mm:ss`).
   * **Webhook Dispatch & ACK Status:** Live status badges (`PENDING`, `DISPATCHED`, `RETRYING`, `ACKNOWLEDGED`, `FAILED_DLQ`) with expandable signed ACK receipt reference, `kid`, and transaction ID.
   * **Downloadable Exports:**
@@ -127,7 +127,7 @@ Per `blueprint-first` and `separate-apps` rules, the citizen MVP consists strict
 | **Active Risk-Flagged Purposes** | `risk_severity IN ('HIGH', 'CRITICAL')` AND `processing_status IN ('ACTIVE', 'PAUSED')` | **+8 per purpose** | Excessive/profiling/cross-sharing risk currently active |
 | **Active Medium-Risk Purposes** | `risk_severity = 'MEDIUM'` AND `processing_status IN ('ACTIVE', 'PAUSED')` | **+4 per purpose** | Moderate telemetry/personalization risk currently active |
 | **Unresolved Withdrawal Friction** | `webhook_delivery_status = 'FAILED_DLQ'` OR stuck `WITHDRAWAL_REQUESTED` > 60s | **+5 per purpose** | Pending fiduciary cessation increases exposure duration |
-| **Mandatory / Legitimate Use / Legal Hold Records** | `processing_basis IN ('LEGITIMATE_USE', 'MANDATORY_SERVICE', 'STATUTORY_RETENTION')` | **0** | Non-discretionary service/statutory obligations do not penalize exposure index |
+| **Mandatory / Legitimate Use / Legal Hold Records** | `service_criticality = 'ESSENTIAL_FOR_SERVICE'` OR `processing_basis = 'LEGITIMATE_USE'` OR `retention_constraint = 'STATUTORY_RETENTION_HOLD'` | **0** | Non-discretionary service/Sec 7/statutory retention obligations do not add optional-consent exposure points |
 
 * **Bounded Formula (`[0, 100]`, `direction: LOWER_IS_LESS_EXPOSURE`, `is_regulatory_metric: false`):**
   * `privacy_exposure_index = max(0, min(100, 4 * N_optional_active + 8 * N_high_risk_active + 4 * N_med_risk_active + 5 * N_dlq))`
@@ -140,11 +140,11 @@ Per `blueprint-first` and `separate-apps` rules, the citizen MVP consists strict
 
 ## 6. Seeded Demonstration Ecosystem (Simulated Organizations Only)
 
-| Fiduciary (Simulator) | Sector | Seeded Purposes (Illustrative Demo Data & `processing_basis`) |
+| Fiduciary (Simulator) | Sector | Seeded Purposes (Illustrative Demo Data & Orthogonal Classifications) |
 |---|---|---|
-| **Reliance** (*Jio / Retail Simulator*) | Telecom & Retail | 1. **Jio Telecom Service & KYC Compliance** (`Active (Required)` + `Legal Hold`, `processing_basis: MANDATORY_SERVICE` / statutory `STATUTORY_RETENTION` DoT/TRAI)<br>2. **Reliance Retail Loyalty & Personalized Offers** (`Optional`, `processing_basis: CONSENT`, `Risk Flag: HIGH` — cross-ecosystem ad profiling, **target of 1-tap demo revoke**)<br>3. **Partner Brand SMS Promotions** (`Optional`, `processing_basis: CONSENT`, `Risk Flag: HIGH` — seeded `WITHDRAWN`, third-party sharing) |
-| **BEST** (*Transit / Power Simulator*) | Public Transit & Electricity | 1. **Electricity Metering & Statutory Billing** (`Active (Required)` + `Legal Hold`, `processing_basis: STATUTORY_RETENTION` / `MANDATORY_SERVICE` Electricity Act)<br>2. **Chalo/BEST Bus Commute Pass Validation** (`Active (Required)`, `processing_basis: LEGITIMATE_USE` [DPDP Sec 7(a) voluntary pass issuance], minimal transit token)<br>3. **Frequent Route Analytics & Crowd Alerts** (`Optional`, `processing_basis: CONSENT`, `Risk Flag: MEDIUM` — seeded `NOT_GRANTED`) |
-| **Tata** (*Neu / Power Simulator*) | Super-App & Power Utility | 1. **Tata Power Utility Billing & Outage Alerts** (`Active (Required)` + `Legal Hold`, `processing_basis: MANDATORY_SERVICE` / `STATUTORY_RETENTION`)<br>2. **Tata Neu Cross-Brand Behavioral Profiling** (`Optional`, `processing_basis: CONSENT`, `Risk Flag: HIGH` — seeded `GRANTED`)<br>3. **Product Feedback Surveys** (`Optional`, `processing_basis: CONSENT`, `LOW` risk — seeded `GRANTED`) |
+| **Reliance** (*Jio / Retail Simulator*) | Telecom & Retail | 1. **Jio Telecom Service & KYC Compliance** (`Active (Required)` + `Legal Hold`, `processing_basis: LEGITIMATE_USE` [`SEC_7E_LEGAL_DUTY` DoT/TRAI], `service_criticality: ESSENTIAL_FOR_SERVICE`, `retention_constraint: STATUTORY_RETENTION_HOLD`)<br>2. **Reliance Retail Loyalty & Personalized Offers** (`Optional`, `processing_basis: CONSENT`, `service_criticality: OPTIONAL`, `Risk Flag: HIGH` — **target of 1-tap demo revoke**)<br>3. **Partner Brand SMS Promotions** (`Optional`, `processing_basis: CONSENT`, `service_criticality: OPTIONAL`, `Risk Flag: HIGH` — seeded `WITHDRAWN`, third-party sharing) |
+| **BEST** (*Transit / Power Simulator*) | Public Transit & Electricity | 1. **Electricity Metering & Statutory Billing** (`Active (Required)` + `Legal Hold`, `processing_basis: LEGITIMATE_USE` [`SEC_7E_LEGAL_DUTY` Electricity Act], `service_criticality: ESSENTIAL_FOR_SERVICE`, `retention_constraint: STATUTORY_RETENTION_HOLD`)<br>2. **Chalo/BEST Bus Commute Pass Validation** (`Active (Required)`, `processing_basis: LEGITIMATE_USE` [`SEC_7A_VOLUNTARY`], `service_criticality: ESSENTIAL_FOR_SERVICE`, `retention_constraint: NONE_BEYOND_RULE4_AUDIT` — supports distinct `INDICATE_NON_CONSENT` Sec 7(a) cessation request with documented pass pause consequence)<br>3. **Frequent Route Analytics & Crowd Alerts** (`Optional`, `processing_basis: CONSENT`, `service_criticality: OPTIONAL`, `Risk Flag: MEDIUM` — seeded `NOT_GRANTED`) |
+| **Tata** (*Neu / Power Simulator*) | Super-App & Power Utility | 1. **Tata Power Utility Billing & Outage Alerts** (`Active (Required)` + `Legal Hold`, `processing_basis: LEGITIMATE_USE` [`SEC_7E_LEGAL_DUTY`], `service_criticality: ESSENTIAL_FOR_SERVICE`, `retention_constraint: STATUTORY_RETENTION_HOLD`)<br>2. **Tata Neu Cross-Brand Behavioral Profiling** (`Optional`, `processing_basis: CONSENT`, `service_criticality: OPTIONAL`, `Risk Flag: HIGH` — seeded `GRANTED`)<br>3. **Product Feedback Surveys** (`Optional`, `processing_basis: CONSENT`, `service_criticality: OPTIONAL`, `LOW` risk — seeded `GRANTED`) |
 
 ---
 

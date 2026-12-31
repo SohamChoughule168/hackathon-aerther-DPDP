@@ -197,7 +197,7 @@ Clicking `"Why is my exposure {score}/100?"` expands an accessible Radix `Dialog
 * **Active High/Critical Risk Flags (`ACTIVE_HIGH_RISK_FLAGS`):** `+8` pts per active HIGH/CRITICAL risky purpose (Seeded `2 × +8 = +16`)
 * **Active Medium Risk Flags (`ACTIVE_MEDIUM_RISK_FLAGS`, when active):** `+4` pts per active MEDIUM risky purpose
 * **Unresolved Webhook DLQ / Stuck Withdrawal (`UNRESOLVED_WEBHOOK_DLQ`):** `+5` pts per stuck/DLQ consent (Seeded `0 × +5 = 0`)
-* **Non-Consent Bases (`LEGITIMATE_USE` / `MANDATORY_SERVICE` / `STATUTORY_RETENTION`):** `0` pts (explicitly noted: *"Required service, Sec 7 legitimate-use, and legal-hold records are non-discretionary and add 0 exposure points."*)
+* **Non-Consent & Non-Discretionary Items (`LEGITIMATE_USE` / `ESSENTIAL_FOR_SERVICE` / `STATUTORY_RETENTION_HOLD`):** `0` pts (explicitly noted: *"Required service delivery, Sec 7 legitimate-use, and statutory retention obligations do not add optional-consent exposure points."*)
 * **Seeded Total:** `12 + 16 = 28/100` (mapped to `100 - 28 = 72/100` on the blueprint's inverse sample figure) -> drops live to **`16/100`** when Reliance Retail Loyalty (`+4` optional `+8` high-risk) is withdrawn!
 
 #### D. Component Hierarchy (`apps/citizen-web/src/components/footprint/`)
@@ -249,22 +249,28 @@ Clicking `"Why is my exposure {score}/100?"` expands an accessible Radix `Dialog
 +-----------------------------------------------------------------------------------+
 | Filter Purposes: (All)  [Active (Required)]  [Optional]  [Legal Hold]  [Risk Flag]|
 +-----------------------------------------------------------------------------------+
-| PURPOSE CARD 1 — [Active (Required)]  [Legal Hold]  [Basis: STATUTORY_RETENTION]   |
+| PURPOSE CARD 1 — [Active (Required)]  [Legal Hold]  [Sec 7(e) Legal Duty]        |
 | Jio Telecom Service & KYC Compliance (Data: Subscriber Identity & Telecom KYC)    |
 | • Required to keep your Jio mobile connection and regulatory verification active. |
 | • Retained under statutory DoT / TRAI telecom licensing regulations.              |
-| • Basis is STATUTORY_RETENTION/MANDATORY_SERVICE (not optional consent toggle).   |
+| • Ground: LEGITIMATE_USE (Sec 7(e)) · Criticality: ESSENTIAL · Retention: HOLD    |
 | Legal Hold: DPDP Sec 8(7) + DoT License Condition · Hold Until: 18/01/2032        |
-| [Toggle Locked: Non-Consent Basis] [Request Data Deletion -> Blocked by Legal Hold] |
+| [Toggle Locked: Statutory Duty] [Request Data Deletion -> Blocked by Legal Hold]  |
 +-----------------------------------------------------------------------------------+
-| PURPOSE CARD 2 — [Optional]  [Risk Flag: HIGH]  [Basis: CONSENT]                  |
+| PURPOSE CARD 2 — [Optional]  [Risk Flag: HIGH]  [Ground: CONSENT (Sec 6)]         |
 | Reliance Retail Loyalty & Personalized Offers (Data: Purchase History & Ad ID)     |
 | • Analyzes shopping history across JioMart and Retail stores to build ad profiles.|
 | • Shares behavioral segments with cross-ecosystem promotional campaigns.          |
 | • Optional (DPDP Sec 6): Stopping this will NOT affect Jio mobile service/billing.|
 | States: Consent=Granted | Processing=Active | Deletion=None | Retention=7yr Audit |
-| Webhook: Acknowledged (SIM-REL-... · kid: rel-in-v1)                              |
+| Webhook: Acknowledged (SIM-REL-... · kid: rel-in-v1) · [View 7-Yr Notice]         |
 | [ Withdraw Consent & Stop Processing ]                                            |
++-----------------------------------------------------------------------------------+
+| (When viewing BEST Sec 7(a) Pass):                                                |
+| PURPOSE CARD — [Active (Required)] [Ground: LEGITIMATE_USE Sec 7(a) Voluntary]    |
+| Chalo/BEST Bus Commute Pass Validation (Essential for pass validation service)    |
+| • Citizen provided pass data voluntarily; Sec 7(a) allows indicating non-consent. |
+| [ Indicate Non-Consent & Stop Processing (Sec 7(a)) ] *(warns: pauses bus pass)*  |
 +-----------------------------------------------------------------------------------+
 ```
 
@@ -301,13 +307,18 @@ Clicking `"Why is my exposure {score}/100?"` expands an accessible Radix `Dialog
 
 #### C. Categorized Purpose Cards & Explicit Modal Semantics
 Each `PurposeItem` from `GET /api/fiduciaries/{fid}/consents` displays:
-1. **Classification Badges (`ui_classifications[]`) & `processing_basis` Pill:** All applicable badges with **Icon + Text + Color**: `Active (Required)`, `Optional`, `Legal Hold`, `Risk Flag` (`LOW/MEDIUM/HIGH/CRITICAL`), plus an explicit non-ambiguous legal-ground badge (`Basis: CONSENT`, `LEGITIMATE_USE` [DPDP Sec 7], `MANDATORY_SERVICE`, or `STATUTORY_RETENTION`). All **five independent lifecycle states** (`Consent`, `Processing`, `Deletion`, `Retention`, `Webhook`) are displayed distinctly on every card so withdrawal never looks like erasure.
+1. **Classification Badges (`ui_classifications[]`) & Orthogonal Legal/Criticality/Retention Pills:** All applicable badges with **Icon + Text + Color**: `Active (Required)`, `Optional`, `Legal Hold`, `Risk Flag` (`LOW/MEDIUM/HIGH/CRITICAL`), explicitly separated from:
+   - **Legal Ground (`processing_basis`):** `CONSENT` (Sec 6) or `LEGITIMATE_USE` (Sec 7 + `legitimate_use_subground`)
+   - **Criticality (`service_criticality`):** `ESSENTIAL_FOR_SERVICE` or `OPTIONAL`
+   - **Retention (`retention_constraint`):** `STATUTORY_RETENTION_HOLD` or `NONE_BEYOND_RULE4_AUDIT`
+   All **five independent lifecycle states** (`Consent`, `Processing`, `Deletion`, `Retention`, `Webhook`) and a `"View Preceding Notice (7-Yr Record)"` drawer (`GET /api/notices/{notice_version_id}`) appear cleanly on every card.
 2. **Three-Bullet Plain-Language Summary:** Strictly renders `localized_summary.bullets[0..2]` in `en`, `hi`, or `mr` (`max-width: 68ch`), plus `data_type` and `localized_summary.withdrawal_consequence`.
-3. **Control Semantics by `processing_basis` Category:**
-   * **Non-Consent Purposes (`processing_basis !== 'CONSENT'`: `MANDATORY_SERVICE`, `LEGITIMATE_USE`, `STATUTORY_RETENTION`):** Toggle renders `aria-disabled="true"` (NOT a silent unlabelled gray box); activating opens a clear inline tooltip/popover explaining `withdrawal_consequence` under DPDP Sec 6(5) / Sec 7 / Sec 8(7) (`422 INVALID_PROCESSING_BASIS_FOR_WITHDRAWAL` if called via API).
-   * **`Optional` (`processing_basis === 'CONSENT'`):**
+3. **Control Semantics by Legal Ground (`processing_basis` + `legitimate_use_subground`):**
+   * **Non-Discretionary Sec 7(b)–(j) Statutory Duties (`processing_basis === 'LEGITIMATE_USE'` with `SEC_7E_LEGAL_DUTY`, etc.):** Toggle renders `aria-disabled="true"` explaining DPDP Sec 7 statutory duty & retention (`422 NON_DISCRETIONARY_STATUTORY_GROUND`).
+   * **Voluntary Sec 7(a) Legitimate Use (`processing_basis === 'LEGITIMATE_USE'` with `SEC_7A_VOLUNTARY`, e.g., *Chalo/BEST Bus Commute Pass*):** Citizen IS **NOT** blocked from objecting — renders primary cessation action **`"Indicate Non-Consent & Stop Processing"`** (`action: "INDICATE_NON_CONSENT"` / `REQUEST_CESSATION`), opening a confirmation dialog disclosing any `ESSENTIAL_FOR_SERVICE` consequence (e.g., pass validation pauses) before sending a signed webhook to stop processing.
+   * **Section 6 Consent (`processing_basis === 'CONSENT'`):**
      * When `consent_status === 'GRANTED'`: Primary outlined/crimson action button labeled **`"Withdraw Consent & Stop Processing"`** (`44px` height).
-     * When `consent_status === 'NOT_GRANTED'` / `'DENIED'` / `'WITHDRAWN'`: Primary action button labeled **`"Grant Consent"`** alongside optional **`"Deny Consent"`** (`action: "DENY"`, logged as `CONSENT_DENIED`) when `NOT_GRANTED` — exact one-tap parity (DPDP Sec 6(4)). Withdrawal affects only processing grounded in that consent.
+     * When `consent_status === 'NOT_GRANTED'` / `'CONSENT_DENIED'` / `'WITHDRAWN'`: Primary action button labeled **`"Grant Consent"`** alongside optional **`"Deny Consent"`** (`action: "DENY"`, logged as `CONSENT_DENIED`) when `NOT_GRANTED` — exact one-tap parity (DPDP Sec 6(4)). Withdrawal affects only processing grounded in that consent.
    * **Explicit Withdrawal Confirmation Modal (Radix `Dialog`):**
      * Title: `"Withdraw Consent & Stop Processing"`
      * Body: Purpose title + explicit retention boundary box: *"This instructs the simulated fiduciary to pause/stop processing for this purpose. It does NOT immediately erase records subject to legal retention."*

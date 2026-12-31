@@ -50,7 +50,7 @@ sequenceDiagram
     rect rgb(235, 245, 255)
         Note over API,DB: Single ACID Transaction
         API->>DB: Lock & update user_consents (WITHDRAWAL_REQUESTED, PAUSED)
-        API->>DB: Lock user row & append WITHDRAWAL_REQUESTED + notice_hash (per-user SHA-256 chain)
+        API->>DB: Lock user row & append WITHDRAWAL_REQUESTED + notice_version_id + notice_hash (per-user SHA-256 chain)
         API->>DB: Insert webhook_deliveries outbox row (PENDING, webhook_id, idempotency_key)
     end
 
@@ -71,8 +71,8 @@ sequenceDiagram
     rect rgb(235, 250, 238)
         Note over API,DB: Finalize Lifecycle & Anchor Root in ACID Transaction
         API->>DB: Update user_consents (WITHDRAWN, processing_status=STOPPED, deletion_status=ELIGIBLE)
-        API->>DB: Append audit_events (WITHDRAWAL_ACKNOWLEDGED & PROCESSING_STOPPED, chained)
-        API->>DB: Issue consent_receipts (Ed25519 signature) + update audit_hash_roots checkpoint
+        API->>DB: Append WITHDRAWAL_ACKNOWLEDGED / CESSATION_ACKNOWLEDGED & PROCESSING_STOPPED (chained)
+        API->>DB: Issue consent_receipts (Ed25519 sig) + update simulated/WORM audit_hash_roots checkpoint
         API->>DB: Mark webhook_deliveries = ACKNOWLEDGED
     end
 
@@ -111,7 +111,7 @@ sequenceDiagram
 
     alt All 5 retries fail
         Outbox->>DB: Mark delivery status=FAILED_DLQ, append WEBHOOK_RETRY_FAILED audit event
-        Note over DB: Score applies -5 friction penalty; Admin Console can trigger manual replay
+        Note over DB: Exposure Index adds +5 DLQ weight; Admin Console can trigger manual replay
     end
 ```
 
@@ -184,8 +184,8 @@ sequenceDiagram
     Citizen->>UI: Click "Request Data Deletion" on withdrawn vs legal-hold purpose
     UI->>API: POST /api/consents/delete-request
 
-    alt Purpose has Legal Hold (STATUTORY_RETENTION / FIDUCIARY_LEGAL_HOLD)
-        API->>DB: Check processing_basis, legal_hold_reason & legal_hold_expires_at > now()
+    alt Purpose has Legal Hold (STATUTORY_RETENTION_HOLD / FIDUCIARY_LEGAL_HOLD)
+        API->>DB: Check retention_constraint, legal_hold_reason & legal_hold_expires_at > now()
         API->>DB: Keep retention_status = FIDUCIARY_LEGAL_HOLD, set deletion_status = BLOCKED_BY_LEGAL_HOLD
         API->>DB: Append DELETION_BLOCKED_BY_LEGAL_HOLD audit_event
         API-->>UI: 422 Unprocessable Entity (LEGAL_HOLD_ACTIVE, statutory basis, expiry date)

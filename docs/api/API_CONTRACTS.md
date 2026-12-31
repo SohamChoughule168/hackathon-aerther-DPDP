@@ -98,14 +98,14 @@ All `4xx`/`5xx` responses return strict JSON with zero stack traces, SQL strings
 ```
 
 ### 2.2 `GET /api/fiduciaries/{fid}/consents` (Screen 2 — Company Detail View)
-* **Purpose:** Returns fiduciary metadata, mini data-flow graph nodes/edges (`nodes`, `edges`), localized purpose cards categorized as `Active (Required)`, `Optional`, `Legal Hold`, `Risk Flag` alongside explicit `processing_basis` (`CONSENT`, `LEGITIMATE_USE`, `MANDATORY_SERVICE`, `STATUTORY_RETENTION`), three-bullet explanations in requested language (`en`/`hi`/`mr`), and current multi-dimensional lifecycle states.
+* **Purpose:** Returns fiduciary metadata, mini data-flow graph nodes/edges (`nodes`, `edges`), localized purpose cards categorized as `Active (Required)`, `Optional`, `Legal Hold`, `Risk Flag` alongside strictly separated orthogonal fields **`processing_basis`** (`CONSENT` | `LEGITIMATE_USE`), **`legitimate_use_subground`** (`NONE` | `SEC_7A_VOLUNTARY` | ...), **`service_criticality`** (`OPTIONAL` | `ESSENTIAL_FOR_SERVICE`), **`retention_constraint`** (`NONE_BEYOND_RULE4_AUDIT` | `STATUTORY_RETENTION_HOLD`), three-bullet explanations in requested language (`en`/`hi`/`mr`), and current multi-dimensional lifecycle states.
 * **Auth:** Citizen JWT (resolves `user_id` strictly from JWT `sub`).
 * **Query Params:** `lang` (`en | hi | mr`), `category` (optional UI filter).
-* **Path Param:** `{fid}` accepts UUID (`fiduciaries.id`) or slug (`reliance | best | tata`)? **Decision:** Support UUID as primary `fid` (matching blueprint `{fid}`) AND allow slug resolution or document UUID strictly; `openapi.yaml` defines `fid` as `string` accepting UUID or canonical slug (`reliance`, `best`, `tata`) for developer ergonomics.
-* **Response (`200 OK`):** Includes `fiduciary`, `data_flow_graph` (nodes + edges for React Flow), and `purposes[]` with `processing_basis`, `localized_summary.bullets[3]`, `is_mandatory`, `ui_classifications[]`, `consent_status`, `processing_status`, `deletion_status`, `retention_status`, `legal_hold_reason`, `legal_hold_basis`, `legal_hold_expires_at`, and `last_webhook_status`.
+* **Path Param:** `{fid}` accepts UUID (`fiduciaries.id`) or canonical slug (`reliance`, `best`, `tata`).
+* **Response (`200 OK`):** Includes `fiduciary`, `data_flow_graph` (nodes + edges for React Flow), and `purposes[]` with `processing_basis`, `legitimate_use_subground`, `service_criticality`, `retention_constraint`, `notice_version_id`, `localized_summary.bullets[3]`, `is_mandatory`, `ui_classifications[]`, `consent_status`, `processing_status`, `deletion_status`, `retention_status`, `legal_hold_reason`, `legal_hold_basis`, `legal_hold_expires_at`, and `last_webhook_status`.
 
-### 2.3 `POST /api/consents/toggle` (Screen 2 — Grant / Deny / Withdraw Consent)
-* **Purpose:** Atomically grants, explicitly denies (`DENY`), or initiates one-tap withdrawal (`WITHDRAW`) **strictly on purposes where `processing_basis == 'CONSENT'`**, creates a hash-chained `audit_events` record (capturing given/denied/withdrawn, `notice_snapshot_hash`, and optional sharing metadata), and enqueues an HMAC-signed webhook via `webhook_deliveries` outbox.
+### 2.3 `POST /api/consents/toggle` (Screen 2 — Grant / Deny / Withdraw / Sec 7(a) Indicate Non-Consent)
+* **Purpose:** Atomically executes Section 6 consent transitions (`GRANT`, `DENY`, `WITHDRAW` where `processing_basis == 'CONSENT'`) OR DPDP Act Section 7(a) indication of non-consent / cessation (`INDICATE_NON_CONSENT`, alias `REQUEST_CESSATION`, where `processing_basis == 'LEGITIMATE_USE'` AND `legitimate_use_subground == 'SEC_7A_VOLUNTARY'`), records an immutable `audit_events` entry referencing the full retrievable 7-year `consent_notices` record (`notice_version_id` + `notice_snapshot_hash`), and enqueues an HMAC-signed webhook via `webhook_deliveries` outbox.
 * **Auth:** Citizen JWT (`sub` must own `user_consent` or target user).
 * **Headers:** `Idempotency-Key` (required, UUID/string max 128 chars).
 * **Request Body:**
@@ -116,18 +116,22 @@ All `4xx`/`5xx` responses return strict JSON with zero stack traces, SQL strings
   "reason_code": "EXCESSIVE_PROFILING"
 }
 ```
-*(Fixed `reason_code` enum `NO_LONGER_NEEDED | PRIVACY_CONCERN | EXCESSIVE_PROFILING | PREFER_ALTERNATIVE | OTHER` replaces raw free-text so zero PII can enter immutable 7-year `audit_events`; `action` supports `GRANT | DENY | WITHDRAW`.)*
+*(Fixed `reason_code` enum `NO_LONGER_NEEDED | PRIVACY_CONCERN | EXCESSIVE_PROFILING | PREFER_ALTERNATIVE | OTHER` replaces raw free-text so zero PII can enter immutable 7-year `audit_events`; `action` supports `GRANT | DENY | WITHDRAW | INDICATE_NON_CONSENT | REQUEST_CESSATION`.)*
 * **Validation & Error Codes:**
-  * `400 INVALID_ACTION`: Action must be `GRANT`, `DENY`, or `WITHDRAW`.
+  * `400 INVALID_ACTION`: Action must be `GRANT`, `DENY`, `WITHDRAW`, `INDICATE_NON_CONSENT`, or `REQUEST_CESSATION`.
   * `404 CONSENT_PURPOSE_NOT_FOUND`.
   * `409 ALREADY_IN_TARGET_STATE` or `IDEMPOTENCY_CONFLICT` (same key, different body).
-  * `422 INVALID_PROCESSING_BASIS_FOR_WITHDRAWAL` / `MANDATORY_PURPOSE_CANNOT_WITHDRAW`: Rejects withdrawal/denial if `processing_basis != 'CONSENT'` (`LEGITIMATE_USE`, `MANDATORY_SERVICE`, `STATUTORY_RETENTION`), returning basis and legal/service consequence notice.
-* **Response (`202 Accepted` for withdrawal pending ACK, or `200 OK` for `DENY` / `GRANT` / idempotent replay):**
+  * `422 USE_INDICATE_NON_CONSENT_FOR_SEC7A`: Rejects `WITHDRAW`/`GRANT`/`DENY` on `SEC_7A_VOLUNTARY` `LEGITIMATE_USE` (directs client to distinct Sec 7(a) `INDICATE_NON_CONSENT` action).
+  * `422 NON_DISCRETIONARY_STATUTORY_GROUND`: Rejects withdrawal/non-consent ONLY on non-discretionary Sec 7(b)–(j) statutory legal duties (`SEC_7E_LEGAL_DUTY`, etc.), returning legal basis and retention constraint notice.
+* **Response (`202 Accepted` for withdrawal / Sec 7(a) non-consent pending ACK, or `200 OK` for `DENY` / `GRANT` / idempotent replay):**
 ```json
 {
   "user_consent_id": "44444444-4444-4444-8444-444444444402",
   "correlation_id": "8e1f0a12-4b67-4c11-9d21-77a900112233",
   "processing_basis": "CONSENT",
+  "legitimate_use_subground": "NONE",
+  "service_criticality": "OPTIONAL",
+  "retention_constraint": "NONE_BEYOND_RULE4_AUDIT",
   "consent_status": "WITHDRAWAL_REQUESTED",
   "processing_status": "PAUSED",
   "deletion_status": "NONE",
@@ -135,7 +139,8 @@ All `4xx`/`5xx` responses return strict JSON with zero stack traces, SQL strings
   "webhook_delivery_status": "PENDING",
   "updated_privacy_exposure_index": 16,
   "audit_event_id": "55555555-5555-4555-8555-555555555510",
-  "disclaimer": "Withdrawal stops processing upon simulated fiduciary confirmation. Records subject to legal retention are not automatically deleted."
+  "notice_version_id": "66666666-6666-4666-8666-666666666602",
+  "disclaimer": "Withdrawal stops processing upon simulated fiduciary confirmation. Records subject to legal retention constraints are not automatically deleted."
 }
 ```
 
@@ -151,7 +156,7 @@ All `4xx`/`5xx` responses return strict JSON with zero stack traces, SQL strings
 * **Auth:** Citizen JWT (`sub == user_id`).
 * **Query Params:** `format=json|pdf` (default `json`), `fiduciary_slug` (optional filter).
 * **Response (`200 OK`):**
-  * `format=json`: `application/json` with `Content-Disposition: attachment` containing `export_metadata` (prototype disclaimer + scope of proof), `receipt_public_keys` (map of `key_id -> Ed25519 public key`), `anchor_proof` (`audit_hash_roots` independent signed root), `chain_integrity_verified: true`, `events[]` (with `user_id`, `user_chain_seq`, `processing_basis`, `notice_snapshot_hash`, `sharing_metadata`, `user_consent_id`, `correlation_id`, `idempotency_key`, `event_hash`, `prev_event_hash`, `ed25519_signature`, `simulator_tx_ref`).
+  * `format=json`: `application/json` with `Content-Disposition: attachment` containing `export_metadata` (prototype disclaimer + scope of proof), `receipt_public_keys` (map of `key_id -> Ed25519 public key`), `anchor_proof` (`audit_hash_roots` independent signed root), `chain_integrity_verified: true`, `notices` (full retrievable 7-year `consent_notices` map keyed by `notice_version_id` accompanying/preceding requests), `events[]` (with `user_id`, `user_chain_seq`, `processing_basis`, `legitimate_use_subground`, `service_criticality`, `retention_constraint`, `notice_version_id`, `notice_snapshot_hash`, `sharing_metadata`, `user_consent_id`, `correlation_id`, `idempotency_key`, `event_hash`, `prev_event_hash`, `ed25519_signature`, `simulator_tx_ref`).
   * `format=pdf`: `application/pdf` generated programmatically via **ReportLab** (zero HTML/CSS/file fetcher) with watermark/disclaimer header, verification hash fingerprint, and human-readable timeline (max 500 events/export).
 
 ### 2.6 `POST /mock/{company}/webhook/consent` (Fiduciary Simulator Service — Port 8001)
@@ -174,6 +179,7 @@ All `4xx`/`5xx` responses return strict JSON with zero stack traces, SQL strings
 | `/api/audit/receipts/{receipt_id}/verify` | `GET` | Screen 4 | Recomputes canonical payload hash & verifies Ed25519 signature + audit hash-chain link |
 | `/api/audit/verify-chain/{user_id}` | `GET` | Screen 4 | Walks all `audit_events` for user verifying continuous `prev_event_hash -> event_hash` chain AND anchored `audit_hash_roots` proof |
 | `/api/audit/roots/{user_id}` | `GET` | Screen 4 / External Anchor | Returns signed `audit_hash_roots` checkpoints & external WORM anchor refs for independent verification |
+| `/api/notices/{notice_version_id}` | `GET` | Screen 4 / Audit Viewer | Retrieves full immutable 7-year versioned `consent_notices` record accompanying/preceding a consent action |
 | `/api/notice/analyses/{user_id}` | `GET` | Screen 3 | Lists recent non-PII AI scan draft cards for the citizen |
 | `/api/webhooks/fiduciary-ack` | `POST` | Fiduciary Simulator | Receives asynchronous HMAC-signed ACK callbacks (verified via `(fiduciary_slug, INBOUND, kid)`); finalizes `WITHDRAWN`/`STOPPED` or `SIMULATED_DELETED` |
 | `/api/health` | `GET` | Docker / CI | Health & DB connectivity probe |

@@ -68,14 +68,19 @@ Per `consent-lifecycle-engineering` and `retention-separation`, consent is **nev
 
 | Dimension | Allowed Enum Values | Owner | Meaning |
 |---|---|---|---|
-| **1. `consent_status`** | `NOT_GRANTED`, `CONSENT_DENIED`, `GRANTED`, `WITHDRAWAL_REQUESTED`, `WITHDRAWN`, `EXPIRED` | Consent Manager | Legal instruction status of the citizen (supports Rule 4 given/denied/withdrawn) |
+| **1. `consent_status`** | `NOT_GRANTED`, `CONSENT_DENIED`, `GRANTED`, `WITHDRAWAL_REQUESTED`, `WITHDRAWN`, `NON_CONSENT_REQUESTED`, `NON_CONSENT_INDICATED`, `EXPIRED` | Consent Manager | Legal instruction status of the citizen (Sec 6 given/denied/withdrawn & Sec 7(a) non-consent indication) |
 | **2. `processing_status`** | `NOT_STARTED`, `ACTIVE`, `PAUSED`, `STOPPED` | Consent Manager (mirroring Fiduciary ACK) | Whether data processing for this purpose is active or halted |
 | **3. `deletion_status`** | `NONE`, `ELIGIBLE`, `DELETION_REQUESTED`, `DELETION_ACKNOWLEDGED`, `SIMULATED_DELETED`, `BLOCKED_BY_LEGAL_HOLD` | Consent Manager + Simulator ACK | Erasure workflow status (explicitly separate from withdrawal!) |
 | **4. `retention_status`** | `NONE`, `STATUTORY_AUDIT_7YR`, `FIDUCIARY_LEGAL_HOLD`, `EXPIRED_PURGE_ELIGIBLE` | Consent Manager | Legal retention rule applicable to consent audit logs vs fiduciary data |
 | **5. `webhook_delivery_status`** | `NOT_APPLICABLE`, `PENDING`, `DISPATCHED`, `RETRYING`, `ACKNOWLEDGED`, `FAILED_DLQ` | Outbox Dispatcher | Delivery/acknowledgement state for the latest transition event |
 
-*Mandatory Legal Basis Dimension (`processing_basis` on `consent_purposes` & `user_consents`):*
-Every record carries `processing_basis ∈ {'CONSENT', 'LEGITIMATE_USE', 'MANDATORY_SERVICE', 'STATUTORY_RETENTION'}` (`ADR-014`). Consent withdrawal (`WITHDRAW`) and explicit denial (`DENY`) are permitted **ONLY** when `processing_basis == 'CONSENT'`.
+*Orthogonal Classification Dimensions (`ADR-014`):*
+Every `consent_purposes` / `user_consents` record separates three independent classifications:
+1. **`processing_basis`** (`CONSENT` [Sec 6] | `LEGITIMATE_USE` [Sec 7]) + `legitimate_use_subground` (`NONE` | `SEC_7A_VOLUNTARY` | `SEC_7B_SUBSIDY` | `SEC_7D_STATE_DISCLOSURE` | `SEC_7E_LEGAL_DUTY` | `SEC_7I_EMPLOYMENT`).
+2. **`service_criticality`** (`OPTIONAL` | `ESSENTIAL_FOR_SERVICE`, synced with `is_mandatory`). Service necessity is NOT itself a statutory processing ground.
+3. **`retention_constraint`** (`NONE_BEYOND_RULE4_AUDIT` | `STATUTORY_RETENTION_HOLD`). Statutory retention constrains post-collection erasure, NOT general processing ground.
+
+*Action Scoping:* Section 6 **`GRANT` / `DENY` / `WITHDRAW`** apply strictly when `processing_basis == 'CONSENT'`. Section 7(a) **`INDICATE_NON_CONSENT`** (normalized alias `REQUEST_CESSATION`) applies when `processing_basis == 'LEGITIMATE_USE'` AND `legitimate_use_subground == 'SEC_7A_VOLUNTARY'`. Non-discretionary Sec 7(b)–(j) obligations (`SEC_7E_LEGAL_DUTY`, etc.) reject withdrawal/non-consent with `422 NON_DISCRETIONARY_STATUTORY_GROUND`.
 
 ### 2.2 Consent & Processing State Machine
 
@@ -92,10 +97,13 @@ stateDiagram-v2
     WITHDRAWAL_REQUESTED --> WITHDRAWAL_REQUESTED : Retry on 5xx/Timeout (up to 5x)
     WITHDRAWN --> GRANTED : Citizen explicitly re-grants consent
 
+    [*] --> NON_CONSENT_REQUESTED : Citizen INDICATE_NON_CONSENT (Sec 7a SEC_7A_VOLUNTARY only)
+    NON_CONSENT_REQUESTED --> NON_CONSENT_INDICATED : Verified HMAC ACK (processing=STOPPED)
+
     note right of WITHDRAWAL_REQUESTED
-      LEGITIMATE_USE, MANDATORY_SERVICE, or STATUTORY_RETENTION
-      purposes REJECT withdrawal toggle with 422
-      and display statutory/service consequence notice
+      Sec 7(a) LEG_USE: INDICATE_NON_CONSENT triggers cessation.
+      Sec 7(b)-(j) legal duties reject toggle with 422
+      and display statutory justification & retention notice.
     end note
 ```
 
@@ -103,7 +111,7 @@ stateDiagram-v2
 
 ```mermaid
 stateDiagram-v2
-    NONE --> ELIGIBLE : Consent reaches WITHDRAWN and no active legal hold
+    NONE --> ELIGIBLE : Consent reaches WITHDRAWN or NON_CONSENT_INDICATED and no active legal hold
     NONE --> BLOCKED_BY_LEGAL_HOLD : Purpose has legal_hold_reason / active hold
     ELIGIBLE --> DELETION_REQUESTED : Citizen clicks Request Data Deletion
     DELETION_REQUESTED --> DELETION_ACKNOWLEDGED : Simulator verifies & confirms erasure
@@ -118,9 +126,10 @@ stateDiagram-v2
 |---|---|---|
 | `GRANT` (`POST /api/consents/toggle`) | `processing_basis == 'CONSENT'` AND `consent_status IN ('NOT_GRANTED', 'CONSENT_DENIED', 'WITHDRAWN', 'EXPIRED')` and explicit citizen confirmation | `409 Conflict` (`ALREADY_GRANTED`) if already `GRANTED`; `422` if non-`CONSENT` basis |
 | `DENY` (`POST /api/consents/toggle`) | `processing_basis == 'CONSENT'` AND `consent_status == 'NOT_GRANTED'` | `409 Conflict` (`INVALID_STATE_FOR_DENY`) if already `GRANTED`/`WITHDRAWN`; `422` (`INVALID_PROCESSING_BASIS_FOR_WITHDRAWAL`) if non-`CONSENT` |
-| `WITHDRAW` (`POST /api/consents/toggle`) | `processing_basis == 'CONSENT'` AND `consent_purposes.is_mandatory == false` AND `consent_status == 'GRANTED'` | `422 Unprocessable Entity` (`INVALID_PROCESSING_BASIS_FOR_WITHDRAWAL` / `MANDATORY_PURPOSE_CANNOT_WITHDRAW`) if basis != `CONSENT` or `is_mandatory == true`; `409 Conflict` otherwise |
-| `DELETE_REQUEST` (`POST /api/consents/delete-request`) | `consent_status == 'WITHDRAWN'` AND `processing_status IN ('PAUSED', 'STOPPED')` | `409 Conflict` (`WITHDRAW_BEFORE_DELETION`) if still `GRANTED`; returns structured `422` (`LEGAL_HOLD_ACTIVE`) with `legal_hold_basis` & `legal_hold_expires_at` if legal hold is active (never auto-deletes!) |
-| `FIDUCIARY_ACK` (`POST /api/webhooks/fiduciary-ack`) | Valid HMAC-SHA-256 + timestamp ±300s + unused nonce + matching `correlation_id` & `WITHDRAWAL_REQUESTED` / `DELETION_REQUESTED` | `401 Unauthorized` on bad/expired sig; `409` or cached `200` on replay/idempotency; out-of-order late ACK after `WITHDRAWN` logged as idempotent no-op |
+| `WITHDRAW` (`POST /api/consents/toggle`) | `processing_basis == 'CONSENT'` AND `consent_status == 'GRANTED'` (if `service_criticality == 'ESSENTIAL_FOR_SERVICE'` under Sec 6(5), displays service consequence warning; or `NON_DISCRETIONARY_STATUTORY_GROUND` for Sec 7 statutory duties) | `422 Unprocessable Entity` (`USE_INDICATE_NON_CONSENT_FOR_SEC7A` for Sec 7(a), or `NON_DISCRETIONARY_STATUTORY_GROUND` for Sec 7(b)-(j)); `409 Conflict` otherwise |
+| `INDICATE_NON_CONSENT` / `REQUEST_CESSATION` (`POST /api/consents/toggle`) | `processing_basis == 'LEGITIMATE_USE'` AND `legitimate_use_subground == 'SEC_7A_VOLUNTARY'` AND `processing_status == 'ACTIVE'` | `422 Unprocessable Entity` (`NON_DISCRETIONARY_STATUTORY_GROUND`) for Sec 7(b)-(j); `409 Conflict` if non-consent already recorded |
+| `DELETE_REQUEST` (`POST /api/consents/delete-request`) | `consent_status IN ('WITHDRAWN', 'NON_CONSENT_INDICATED')` AND `processing_status IN ('PAUSED', 'STOPPED')` | `409 Conflict` (`WITHDRAW_BEFORE_DELETION`) if still active; returns structured `422` (`LEGAL_HOLD_ACTIVE`) with `legal_hold_basis` & `legal_hold_expires_at` if statutory retention constraint holds |
+| `FIDUCIARY_ACK` (`POST /api/webhooks/fiduciary-ack`) | Valid HMAC-SHA-256 + timestamp ±300s + unused nonce + matching `correlation_id` & `WITHDRAWAL_REQUESTED` / `NON_CONSENT_REQUESTED` / `DELETION_REQUESTED` | `401 Unauthorized` on bad/expired sig; `409` or cached `200` on replay/idempotency; out-of-order late ACK logged as idempotent no-op |
 
 ### 2.5 Failure Recovery Rules
 * **Crash between DB commit and HTTP send:** Impossible to lose webhook because `webhook_deliveries` outbox row is written in the **same ACID transaction** as `user_consents` and `audit_events`. Outbox poller recovers orphaned `PENDING` rows within 2 seconds.

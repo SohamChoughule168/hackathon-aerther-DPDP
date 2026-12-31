@@ -193,7 +193,7 @@ paths:
   /api/consents/toggle:
     post:
       tags: [Consent Lifecycle]
-      summary: Screen 2 — Explicitly grant or initiate one-tap withdrawal of an optional consent purpose
+      summary: Screen 2 — Execute Sec 6 consent (GRANT/DENY/WITHDRAW) or Sec 7(a) INDICATE_NON_CONSENT / REQUEST_CESSATION
       security: [{ citizenCookieAuth: [] }, { citizenBearerAuth: [] }]
       parameters:
         - $ref: "#/components/parameters/IdempotencyKeyHeader"
@@ -450,6 +450,30 @@ paths:
                       $ref: "#/components/schemas/AuditHashRoot"
         "403":
           $ref: "#/components/responses/ForbiddenError"
+
+  /api/notices/{notice_version_id}:
+    get:
+      tags: [Audit & Exports]
+      summary: Screen 4 — Retrieve immutable 7-year versioned consent_notices record accompanying/preceding a consent action
+      security: [{ citizenCookieAuth: [] }, { citizenBearerAuth: [] }]
+      parameters:
+        - name: notice_version_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: Versioned non-PII fiduciary notice record
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NoticeRecord"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "404":
+          $ref: "#/components/responses/NotFoundError"
 
   /api/webhooks/fiduciary-ack:
     post:
@@ -818,10 +842,19 @@ components:
       enum: [en, hi, mr]
     ProcessingBasis:
       type: string
-      enum: [CONSENT, LEGITIMATE_USE, MANDATORY_SERVICE, STATUTORY_RETENTION]
+      enum: [CONSENT, LEGITIMATE_USE]
+    LegitimateUseSubground:
+      type: string
+      enum: [NONE, SEC_7A_VOLUNTARY, SEC_7B_SUBSIDY, SEC_7D_STATE_DISCLOSURE, SEC_7E_LEGAL_DUTY, SEC_7I_EMPLOYMENT]
+    ServiceCriticality:
+      type: string
+      enum: [OPTIONAL, ESSENTIAL_FOR_SERVICE]
+    RetentionConstraint:
+      type: string
+      enum: [NONE_BEYOND_RULE4_AUDIT, STATUTORY_RETENTION_HOLD]
     ConsentStatus:
       type: string
-      enum: [NOT_GRANTED, CONSENT_DENIED, GRANTED, WITHDRAWAL_REQUESTED, WITHDRAWN, EXPIRED]
+      enum: [NOT_GRANTED, CONSENT_DENIED, GRANTED, WITHDRAWAL_REQUESTED, WITHDRAWN, NON_CONSENT_REQUESTED, NON_CONSENT_INDICATED, EXPIRED]
     ProcessingStatus:
       type: string
       enum: [NOT_STARTED, ACTIVE, PAUSED, STOPPED]
@@ -916,15 +949,35 @@ components:
           type: array
           items: { $ref: "#/components/schemas/DashboardFiduciaryCard" }
 
+    NoticeRecord:
+      type: object
+      required: [notice_version_id, fiduciary_slug, purpose_code, notice_version, lang, title, full_notice_text, notice_sha256, retention_until, created_at]
+      properties:
+        notice_version_id: { type: string, format: uuid }
+        fiduciary_slug: { type: string, enum: [reliance, best, tata] }
+        purpose_code: { type: string }
+        notice_version: { type: string }
+        lang: { $ref: "#/components/schemas/LanguageCode" }
+        title: { type: string }
+        full_notice_text: { type: string }
+        notice_payload_json: { type: object }
+        notice_sha256: { type: string }
+        retention_until: { type: string, format: date-time }
+        created_at: { type: string, format: date-time }
+
     PurposeItem:
       type: object
-      required: [purpose_id, user_consent_id, purpose_code, data_type, processing_basis, is_mandatory, ui_classifications, risk_severity, consent_status, processing_status, deletion_status, retention_status, localized_summary]
+      required: [purpose_id, user_consent_id, purpose_code, data_type, processing_basis, legitimate_use_subground, service_criticality, retention_constraint, is_mandatory, ui_classifications, risk_severity, consent_status, processing_status, deletion_status, retention_status, localized_summary]
       properties:
         purpose_id: { type: string, format: uuid }
         user_consent_id: { type: string, format: uuid }
         purpose_code: { type: string }
         data_type: { type: string }
         processing_basis: { $ref: "#/components/schemas/ProcessingBasis" }
+        legitimate_use_subground: { $ref: "#/components/schemas/LegitimateUseSubground" }
+        service_criticality: { $ref: "#/components/schemas/ServiceCriticality" }
+        retention_constraint: { $ref: "#/components/schemas/RetentionConstraint" }
+        notice_version_id: { type: [string, "null"], format: uuid }
         is_mandatory: { type: boolean }
         ui_classifications:
           type: array
@@ -972,7 +1025,7 @@ components:
       required: [purpose_id, action]
       properties:
         purpose_id: { type: string, format: uuid }
-        action: { type: string, enum: [GRANT, DENY, WITHDRAW] }
+        action: { type: string, enum: [GRANT, DENY, WITHDRAW, INDICATE_NON_CONSENT, REQUEST_CESSATION] }
         reason_code:
           type: string
           enum: [NO_LONGER_NEEDED, PRIVACY_CONCERN, EXCESSIVE_PROFILING, PREFER_ALTERNATIVE, OTHER]
@@ -1014,11 +1067,15 @@ components:
 
     ConsentToggleResponse:
       type: object
-      required: [user_consent_id, correlation_id, processing_basis, consent_status, processing_status, deletion_status, retention_status, webhook_delivery_status, updated_privacy_exposure_index, audit_event_id, disclaimer]
+      required: [user_consent_id, correlation_id, processing_basis, legitimate_use_subground, service_criticality, retention_constraint, consent_status, processing_status, deletion_status, retention_status, webhook_delivery_status, updated_privacy_exposure_index, audit_event_id, disclaimer]
       properties:
         user_consent_id: { type: string, format: uuid }
         correlation_id: { type: string, format: uuid }
         processing_basis: { $ref: "#/components/schemas/ProcessingBasis" }
+        legitimate_use_subground: { $ref: "#/components/schemas/LegitimateUseSubground" }
+        service_criticality: { $ref: "#/components/schemas/ServiceCriticality" }
+        retention_constraint: { $ref: "#/components/schemas/RetentionConstraint" }
+        notice_version_id: { type: [string, "null"], format: uuid }
         consent_status: { $ref: "#/components/schemas/ConsentStatus" }
         processing_status: { $ref: "#/components/schemas/ProcessingStatus" }
         deletion_status: { $ref: "#/components/schemas/DeletionStatus" }
@@ -1093,7 +1150,7 @@ components:
 
     AuditTimelineItem:
       type: object
-      required: [audit_event_id, user_id, user_chain_seq, fiduciary_slug, user_consent_id, correlation_id, idempotency_key, action, processing_basis, notice_snapshot_hash, before_state, after_state, webhook_status, event_hash, prev_event_hash, created_at]
+      required: [audit_event_id, user_id, user_chain_seq, fiduciary_slug, user_consent_id, correlation_id, idempotency_key, action, processing_basis, legitimate_use_subground, service_criticality, retention_constraint, notice_snapshot_hash, before_state, after_state, webhook_status, event_hash, prev_event_hash, created_at]
       properties:
         audit_event_id: { type: string, format: uuid }
         user_id: { type: string, format: uuid }
@@ -1105,7 +1162,11 @@ components:
         idempotency_key: { type: string }
         action: { type: string }
         processing_basis: { $ref: "#/components/schemas/ProcessingBasis" }
+        legitimate_use_subground: { $ref: "#/components/schemas/LegitimateUseSubground" }
+        service_criticality: { $ref: "#/components/schemas/ServiceCriticality" }
+        retention_constraint: { $ref: "#/components/schemas/RetentionConstraint" }
         reason_code: { type: [string, "null"] }
+        notice_version_id: { type: [string, "null"], format: uuid }
         notice_snapshot_hash: { type: string }
         sharing_metadata: { type: [object, "null"] }
         before_state: { type: object }
@@ -1132,7 +1193,7 @@ components:
 
     AuditExportJson:
       type: object
-      required: [export_metadata, chain_integrity_verified, anchor_verified, receipt_public_keys, events]
+      required: [export_metadata, chain_integrity_verified, anchor_verified, receipt_public_keys, notices, events]
       properties:
         export_metadata:
           type: object
@@ -1149,6 +1210,11 @@ components:
           additionalProperties:
             type: string
           description: Map of Ed25519 key_id to public key for multi-key offline verification
+        notices:
+          type: object
+          additionalProperties:
+            $ref: "#/components/schemas/NoticeRecord"
+          description: Full retrievable 7-year versioned consent_notices records referenced by events (Rule 4 Item 3(b))
         events:
           type: array
           items: { $ref: "#/components/schemas/AuditTimelineItem" }
@@ -1172,15 +1238,18 @@ components:
       properties:
         event_type:
           type: string
-          enum: [consent.granted, consent.withdrawal, deletion.requested]
+          enum: [consent.granted, consent.withdrawal, legitimate_use.non_consent, deletion.requested]
         correlation_id: { type: string, format: uuid }
         fiduciary_slug: { type: string, enum: [reliance, best, tata] }
         pairwise_subject_id: { type: string }
         purpose_code: { type: string }
         processing_basis: { $ref: "#/components/schemas/ProcessingBasis" }
+        notice_version_id:
+          type: [string, "null"]
+          format: uuid
+          description: "Versioned 7-year notice identifier accompanying or preceding consent instruction"
         notice_snapshot_hash:
-          type: string
-          nullable: true
+          type: [string, "null"]
           description: "SHA-256 hex digest of the fiduciary notice accompanying or preceding the consent instruction (DPDP Rules 2025 Rule 4 record trace)"
         consent_id: { type: string, format: uuid }
         consent_status: { $ref: "#/components/schemas/ConsentStatus" }
@@ -1194,7 +1263,7 @@ components:
       properties:
         event_type:
           type: string
-          enum: [consent.acknowledged, withdrawal.acknowledged, processing.stopped, deletion.acknowledged, deletion.blocked_legal_hold]
+          enum: [consent.acknowledged, withdrawal.acknowledged, non_consent.acknowledged, processing.stopped, deletion.acknowledged, deletion.blocked_legal_hold]
         correlation_id: { type: string, format: uuid }
         fiduciary_slug: { type: string, enum: [reliance, best, tata] }
         consent_id: { type: string, format: uuid }

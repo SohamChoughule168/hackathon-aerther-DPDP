@@ -24,9 +24,9 @@
 | **ADR-011** | Per-User SHA-256 Hash-Chained Audit Ledger, ReportLab PDF & Multi-Key Receipts | Accepted | Audit, Compliance, Screen 4 |
 | **ADR-012** | Citizen/Admin Session Isolation, CSRF Defense & IDOR Prevention | Accepted | Auth, API Security |
 | **ADR-013** | Preserving Append-Only Audit Trigger Against Demo Reset (`scripts/reset_demo_db.py`) | Accepted | Security, QA, Demo Ops |
-| **ADR-014** | Explicit `processing_basis` Model Scoping Consent Withdrawal Exclusively to `CONSENT` | Accepted | DPDP Law, Schema, API, UI |
+| **ADR-014** | Orthogonal `processing_basis` (`CONSENT`/`LEGITIMATE_USE`), `service_criticality`, `retention_constraint` & Sec 7(a) `INDICATE_NON_CONSENT` | Accepted | DPDP Law, Schema, API, UI |
 | **ADR-015** | Separate Inbound/Outbound Fiduciary Webhook Keys (`kid`), Rotation, Revocation & Compromise Runbook | Accepted | Security, Outbox, Simulator |
-| **ADR-016** | Rule 4 Seven-Year Record Completeness (`DENIED`, Notices, Sharing) & Independent Audit Hash-Root Anchoring | Accepted | Audit, Compliance, DB |
+| **ADR-016** | Rule 4 Seven-Year Record Completeness (`DENIED`, Retrievable `consent_notices`, Sharing) & `audit_hash_roots` Anchoring | Accepted | Audit, Compliance, DB |
 
 ---
 
@@ -37,7 +37,7 @@
   1. Replace blueprint table names with Phase 1 names (`DataPrincipal`, etc.).
   2. Cram webhook retry logs, receipt signatures, AI scan records, and admin users into JSON blobs inside the 5 tables.
   3. Preserve the exact 5 blueprint tables (`users`, `fiduciaries`, `consent_purposes`, `user_consents`, `audit_events`) with all blueprint columns intact + production columns, and add strictly justified **Phase 2 Extension Tables**.
-* **Decision:** **Option 3.** The 5 blueprint tables are the canonical MVP core. Six Phase 2/2.1 Extension Tables are added (`consent_receipts`, `webhook_deliveries`, `notice_analyses`, `admin_operators`, `audit_hash_roots`, `webhook_key_states`), plus an isolated simulator-owned schema (`simulator`). Phase 1 docs remain preserved on disk for historical traceability, superseded by `ERD.md` and `DATA_DICTIONARY.md`.
+* **Decision:** **Option 3.** The 5 blueprint tables are the canonical MVP core. Seven Phase 2/2.1 Extension Tables are added (`consent_receipts`, `webhook_deliveries`, `notice_analyses`, `admin_operators`, `audit_hash_roots`, `webhook_key_states`, `consent_notices`), plus an isolated simulator-owned schema (`simulator`). Phase 1 docs remain preserved on disk for historical traceability, superseded by `ERD.md` and `DATA_DICTIONARY.md`.
 * **Consequences:** 100% traceability to the team blueprint while supporting atomic transactional outbox delivery, receipt verification, non-mutating AI draft cards, and admin RBAC separation.
 
 ---
@@ -109,7 +109,7 @@
   * Active High/Critical Risk Flag (`processing_status IN ('ACTIVE', 'PAUSED')`): `+8` exposure points per purpose.
   * Active Medium Risk Flag (`processing_status IN ('ACTIVE', 'PAUSED')`): `+4` exposure points per purpose.
   * Unresolved Withdrawal Friction (`FAILED_DLQ` or stuck `WITHDRAWAL_REQUESTED` > 60s): `+5` exposure points per purpose.
-  * `LEGITIMATE_USE` / `MANDATORY_SERVICE` / `STATUTORY_RETENTION`: `0` discretionary exposure weight (surfaced visually for transparency, non-toggleable).
+  * Non-Consent / Non-Optional Grounds (`LEGITIMATE_USE`, `ESSENTIAL_FOR_SERVICE`, `STATUTORY_RETENTION_HOLD`): `0` discretionary exposure weight (surfaced visually for transparency, governed by Sec 7(a) cessation or statutory rules).
 * **Seeded Calibration & Blueprint Mapping:** On the seeded demo baseline (`3` active optional consents `× 4 = 12`, `2` active high-risk optional `× 8 = 16`, `0` DLQ), the **Privacy Exposure Index = `28 / 100`** (which equals `100 - 72` against the blueprint's `72/100` inverse sample control figure). When the citizen withdraws Reliance Retail Loyalty (`-4 - 8 = -12`), the **Privacy Exposure Index drops deterministically from `28 → 16 / 100`**. Both UI and OpenAPI explicitly disclose that this index is illustrative and non-regulatory.
 
 ---
@@ -155,10 +155,10 @@
 
 * **Context:** Screen 4 provides downloadable JSON and PDF consent histories with receipt integrity verification, and DPDP Rules First Schedule Part B Items 3 & 4 mandate 7-year retention of consents given/denied/withdrawn, notices, and sharing records.
 * **Decision:**
-  * Partition `audit_events` hash chaining **per-user** (`(user_id, user_chain_seq)` locked via `SELECT id FROM users WHERE id = :uid FOR UPDATE`). Every event captures `action` (`CONSENT_GRANTED`, `CONSENT_DENIED`, `WITHDRAWAL_*`, `PROCESSING_STOPPED`, `DELETION_*`, `DATA_SHARING_RECORDED`), `notice_snapshot_hash` + `notice_lang`, optional `transferee_fiduciary_id` + non-PII `sharing_metadata`, and computes `event_hash = SHA256(canonical_json(...))`.
-  * Each consent decision/transition issues a `consent_receipts` record signed with **Ed25519** (`RECEIPT_ED25519_PRIVATE_KEY` + `key_id`). `AuditExportJson` exports `receipt_public_keys: {key_id: public_key}` and `anchor_proof` (governed by **ADR-016**).
+  * Partition `audit_events` hash chaining **per-user** (`(user_id, user_chain_seq)` locked via `SELECT id FROM users WHERE id = :uid FOR UPDATE`). Every event captures `action` (`CONSENT_GRANTED`, `CONSENT_DENIED`, `WITHDRAWAL_*`, `SEC7A_NON_CONSENT_INDICATED`, `CESSATION_ACKNOWLEDGED`, `PROCESSING_STOPPED`, `DELETION_*`, `DATA_SHARING_RECORDED`), `notice_version_id` referencing an immutable append-only `consent_notices` row + `notice_snapshot_hash` + `notice_lang`, optional `transferee_fiduciary_id` + non-PII `sharing_metadata`, and computes `event_hash = SHA256(canonical_json(...))`.
+  * Each consent decision/transition issues a `consent_receipts` record signed with **Ed25519** (`RECEIPT_ED25519_PRIVATE_KEY` + `key_id`). `AuditExportJson` exports `receipt_public_keys: {key_id: public_key}`, retrievable `notices` records (`consent_notices`), and `anchor_proof` (governed by **ADR-016**).
   * PDF generation uses **ReportLab** (programmatic drawing, zero HTML/CSS parsing, zero URL fetcher), capped at 500 rows per sync export.
-  * **Explicit Proof Boundary:** Proves exact timestamped consent instructions, accompanying notice hash, unbroken per-user hash chain anchored to `audit_hash_roots`, and simulated fiduciary ACK signatures; does **not** prove real-world enterprise database deletion or DPBI registration.
+  * **Explicit Proof Boundary:** Proves exact timestamped citizen instructions, full retrievable accompanying notice version (`consent_notices`), unbroken per-user hash chain anchored to `audit_hash_roots`, and simulated fiduciary ACK signatures; does **not** prove real-world enterprise database deletion, external third-party WORM immutability when running in local demo mode, or DPBI registration.
 
 ---
 
@@ -182,10 +182,14 @@
 
 ---
 
-## ADR-014: Explicit `processing_basis` Model Scoping Withdrawal to `CONSENT`
+## ADR-014: Orthogonal Legal Ground (`processing_basis`), `service_criticality`, `retention_constraint` & Section 7(a) Non-Consent
 
-* **Context:** Under DPDP Act 2023 Sections 6 & 7 and Section 8(7), not all personal data processing relies on consent. Treating mandatory service delivery, Section 7 legitimate uses, and statutory legal retention uniformly as "consent" leads to invalid withdrawal semantics.
-* **Decision:** Every `consent_purposes` and `user_consents` record explicitly declares `processing_basis ∈ {'CONSENT', 'LEGITIMATE_USE', 'MANDATORY_SERVICE', 'STATUTORY_RETENTION'}` (`is_mandatory = false` only for `CONSENT`). `POST /api/consents/toggle` (`WITHDRAW` / `DENY`) MUST verify `processing_basis == 'CONSENT'`, rejecting non-consent bases (`422 INVALID_PROCESSING_BASIS_FOR_WITHDRAWAL`) with exact statutory/service justification so withdrawal strictly affects processing grounded in that consent.
+* **Context:** Under DPDP Act 2023 Section 4, personal data processing is lawful exclusively under **consent** (Section 6) or **certain legitimate uses** (Section 7). Conflating service-essentiality (`MANDATORY_SERVICE`) or statutory retention (`STATUTORY_RETENTION`) with an independent processing basis misrepresents statutory grounds, and blocking objection on all `LEGITIMATE_USE` rows violates DPDP Act **Section 7(a)** (where a citizen who voluntarily provided data can indicate non-consent at any time).
+* **Decision:** Separate three orthogonal classifications across schema, API, UI, and simulators:
+  1. **`processing_basis` (`CONSENT` | `LEGITIMATE_USE`)** + **`legitimate_use_subground`** (`NONE`, `SEC_7A_VOLUNTARY`, `SEC_7B_SUBSIDY`, `SEC_7D_STATE_DISCLOSURE`, `SEC_7E_LEGAL_DUTY`, `SEC_7I_EMPLOYMENT`).
+  2. **`service_criticality` (`OPTIONAL` | `ESSENTIAL_FOR_SERVICE`)** synchronized with blueprint flag `is_mandatory` (`service_criticality == 'ESSENTIAL_FOR_SERVICE'`).
+  3. **`retention_constraint` (`NONE_BEYOND_RULE4_AUDIT` | `STATUTORY_RETENTION_HOLD`)** paired with `legal_hold_reason`, `legal_hold_basis`, `legal_hold_expires_at`.
+  4. **Distinct Actions:** `POST /api/consents/toggle` supports `GRANT` / `DENY` / `WITHDRAW` strictly for `processing_basis == 'CONSENT'` (DPDP Sec 6), AND supports **`INDICATE_NON_CONSENT`** (with normalized alias `REQUEST_CESSATION`) specifically for **`LEGITIMATE_USE` under `SEC_7A_VOLUNTARY`** (DPDP Sec 7(a)), triggering `NON_CONSENT_REQUESTED -> NON_CONSENT_INDICATED` + `PAUSED -> STOPPED` via signed webhook while surfacing any `ESSENTIAL_FOR_SERVICE` consequence notice. Non-discretionary Sec 7(b)–(j) statutory obligations reject both `WITHDRAW` and `INDICATE_NON_CONSENT` (`422 NON_DISCRETIONARY_STATUTORY_GROUND`).
 
 ---
 
@@ -200,7 +204,9 @@
 
 ---
 
-## ADR-016: Independent Audit Hash-Root Anchoring & Rule 4 Record Completeness
+## ADR-016: Independent Audit Hash-Root Anchoring & Seven-Year Retrievable Notice Records
 
-* **Context:** An internal PostgreSQL hash chain alone cannot detect full-database history rewrites if privileged DB access is ever compromised. Additionally, DPDP Rules First Schedule Part B Items 3(a)–(c) explicitly require 7-year records of consents given/denied/withdrawn, notices, and transferee sharing.
-* **Decision:** Add Phase 2.1 extension table `audit_hash_roots` storing periodic and on-export Ed25519-signed chain/Merkle root checkpoints (`user_id`, `max_user_chain_seq`, `merkle_or_chain_root`, `ed25519_anchor_signature`, `external_anchor_ref` targeting append-only WORM/object-lock storage or citizen-held anchor proof). `GET /api/audit/verify-chain/{user_id}`, `GET /api/audit/receipts/{id}/verify`, and `AuditExportJson` verify internal chain continuity **plus** independent anchor root consistency.
+* **Context:** An internal PostgreSQL hash chain alone cannot detect full-database history rewrites, and DPDP Rules First Schedule Part B Items 3(a)–(c) explicitly require maintaining 7-year records of consents given/denied/withdrawn, **actual notices preceding or accompanying consent requests** (a SHA-256 digest alone is insufficient), and transferee sharing records without persisting unnecessary raw PII.
+* **Decision:**
+  * Add **`consent_notices`** (append-only immutable table protected by `REVOKE UPDATE, DELETE` + trigger + 7-year `retention_until`) storing full non-PII localized notice versions (`notice_version`, `lang`, `full_notice_text`, `notice_payload_json`, `notice_sha256`). Every `user_consents` and `audit_events` row references `notice_version_id` (`ON DELETE RESTRICT`) alongside `notice_snapshot_hash`, retrievable via `GET /api/notices/{notice_version_id}` and bundled in `AuditExportJson.notices`.
+  * Add **`audit_hash_roots`** storing periodic and on-export Ed25519-signed chain/Merkle root checkpoints (`user_id`, `max_user_chain_seq`, `merkle_or_chain_root`, `ed25519_anchor_signature`, `external_anchor_ref`). In simulated local mode without external WORM storage, roots are explicitly marked simulated local checkpoints (`external_anchor_ref: "local://simulated-checkpoint/..."`) so external immutability is never falsely claimed.

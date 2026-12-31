@@ -10,7 +10,7 @@
 
 This schema **preserves all five core tables and every initial blueprint field** (`users`, `fiduciaries`, `consent_purposes`, `user_consents`, `audit_events`) while elevating them to production quality (UUIDv4 PKs, explicit FKs, uniqueness, composite/partial indexes, PostgreSQL ENUMs/CHECKs, optimistic `version`, correlation/idempotency keys, hash chaining, and retention metadata).
 
-Six **Phase 2/2.1 Extension Tables** (`consent_receipts`, `webhook_deliveries`, `notice_analyses`, `admin_operators`, `audit_hash_roots`, `webhook_key_states`) support cryptographic receipts, transactional webhook retries, AI scan drafts, Admin RBAC, independent audit hash-root anchoring, and directional webhook key lifecycle without bloating or replacing the 5-table core. An isolated **`simulator`** PostgreSQL schema houses the fiduciary simulator tables (`simulator_processing_records`, `simulator_webhook_nonces`) under a separate DB role (`sim_app`).
+Seven **Phase 2/2.1 Extension Tables** (`consent_receipts`, `webhook_deliveries`, `notice_analyses`, `admin_operators`, `audit_hash_roots`, `webhook_key_states`, `consent_notices`) support cryptographic receipts, transactional webhook retries, AI scan drafts, Admin RBAC, independent audit hash-root anchoring, directional webhook key lifecycle, and 7-year retrievable versioned notice records without bloating or replacing the 5-table core. An isolated **`simulator`** PostgreSQL schema houses the fiduciary simulator tables (`simulator_processing_records`, `simulator_webhook_nonces`) under a separate DB role (`sim_app`).
 
 ---
 
@@ -25,11 +25,16 @@ erDiagram
     users ||--o{ audit_hash_roots : "anchored checkpoints"
 
     fiduciaries ||--o{ consent_purposes : "defines purposes"
+    fiduciaries ||--o{ consent_notices : "issues versioned notices"
     fiduciaries ||--o{ audit_events : "referenced in"
     fiduciaries ||--o{ webhook_deliveries : "target of outbox"
     fiduciaries ||--o{ webhook_key_states : "owns directional keys"
 
+    consent_purposes ||--o{ consent_notices : "versioned notice for"
     consent_purposes ||--o{ user_consents : "governs"
+
+    consent_notices ||--o{ user_consents : "accompanies"
+    consent_notices ||--o{ audit_events : "7-yr retrievable notice"
 
     user_consents ||--o{ audit_events : "transitions logged"
     user_consents ||--o{ consent_receipts : "evidenced by"
@@ -71,6 +76,9 @@ erDiagram
         varchar purpose_code
         varchar data_type
         varchar processing_basis
+        varchar legitimate_use_subground
+        varchar service_criticality
+        varchar retention_constraint
         jsonb localized_content
         boolean is_mandatory
         varchar legal_hold_reason
@@ -84,11 +92,29 @@ erDiagram
         timestamptz updated_at
     }
 
+    consent_notices {
+        uuid id PK
+        uuid fiduciary_id FK
+        uuid purpose_id FK
+        varchar notice_version
+        varchar lang
+        text title
+        text full_notice_text
+        jsonb notice_payload_json
+        varchar notice_sha256 UK
+        timestamptz retention_until
+        timestamptz created_at
+    }
+
     user_consents {
         uuid id PK
         uuid user_id FK
         uuid purpose_id FK
+        uuid notice_version_id FK
         varchar processing_basis
+        varchar legitimate_use_subground
+        varchar service_criticality
+        varchar retention_constraint
         varchar status
         varchar processing_status
         varchar deletion_status
@@ -112,10 +138,14 @@ erDiagram
         uuid fiduciary_id FK
         uuid user_consent_id FK
         uuid transferee_fiduciary_id FK
+        uuid notice_version_id FK
         uuid correlation_id
         varchar idempotency_key UK
         varchar action
         varchar processing_basis
+        varchar legitimate_use_subground
+        varchar service_criticality
+        varchar retention_constraint
         varchar reason_code
         varchar notice_snapshot_hash
         varchar notice_lang
@@ -237,6 +267,7 @@ erDiagram
 | `users` → `notice_analyses` | 1 : N | `notice_analyses.user_id` | `CASCADE` | Advisory draft scan results (no raw files/PII); purgeable on user expiry |
 | `users` → `audit_hash_roots` | 1 : N | `audit_hash_roots.user_id` | `RESTRICT` | Independent signed root checkpoints protecting 7-year hash chain |
 | `fiduciaries` → `webhook_key_states` | 1 : N | `webhook_key_states.fiduciary_id` | `RESTRICT` | Directional (`OUTBOUND`/`INBOUND`) `kid` key lifecycle & revocation state |
+| `consent_purposes` → `consent_notices` | 1 : N | `consent_notices.purpose_id` | `RESTRICT` | Immutable 7-year versioned notice records retrieved via `notice_version_id` |
 
 ---
 
@@ -261,8 +292,8 @@ To enforce strict boundary isolation (`modular-architecture` + TB-3), `services/
 * Ephemeral replay & rate-limit state: Consent Manager inbound `/api/webhooks/fiduciary-ack` replay nonces (`X-Webhook-Id`), `jti` logout denylist, and distributed rate-limit counters reside in **Redis 7** (600s TTL on nonces), while `simulator.simulator_nonces` and `public.notice_analyses` (`+30d`) are pruned by scheduled TTL cleanup tasks.
 
 ### Database Role Hardening & Append-Only Audit Enforcement
-* Application role `aether_app` has `SELECT, INSERT` ONLY on `audit_events` and `consent_receipts` (`REVOKE UPDATE, DELETE ON audit_events, consent_receipts FROM aether_app;`), plus a PostgreSQL `BEFORE UPDATE OR DELETE` trigger on `audit_events` raising an exception to guarantee append-only integrity even against ORM bugs. Clean demo/CI resets run via an external owner-role CLI script (`scripts/reset_demo_db.py`) outside `aether_app` runtime permissions (ADR-013).
+* Application role `aether_app` has `SELECT, INSERT` ONLY on `audit_events`, `consent_receipts`, `consent_notices`, and `audit_hash_roots` (`REVOKE UPDATE, DELETE ... FROM aether_app;`), plus a PostgreSQL `BEFORE UPDATE OR DELETE` trigger on `audit_events` and `consent_notices` raising an exception to guarantee append-only 7-year integrity even against ORM bugs. Clean demo/CI resets run via an external owner-role CLI script (`scripts/reset_demo_db.py`) outside `aether_app` runtime permissions (ADR-013).
 * Alembic migrations live in `services/api/alembic/versions/` in 3 ordered steps:
   1. `0001_create_blueprint_core_tables.py` (5 core tables + constraints + audit trigger).
-  2. `0002_create_phase2_extensions.py` (`consent_receipts`, `webhook_deliveries`, `notice_analyses`, `admin_operators`, `audit_hash_roots`, `webhook_key_states`).
+  2. `0002_create_phase2_extensions.py` (`consent_notices`, `consent_receipts`, `webhook_deliveries`, `notice_analyses`, `admin_operators`, `audit_hash_roots`, `webhook_key_states` + notice FK links & append-only triggers).
   3. `0003_create_simulator_schema.py` (isolated `simulator` schema + tables + role grants).
