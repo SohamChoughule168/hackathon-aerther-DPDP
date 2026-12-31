@@ -1,0 +1,1091 @@
+openapi: 3.1.0
+info:
+  title: AETHER '27 — Citizen-First DPDP Consent Manager API
+  version: 2.0.0-phase2
+  summary: Data-blind DPDP Consent Manager Core API & Multi-Tenant Fiduciary Simulator Contract
+  description: >
+    Hackathon prototype reference specification for AETHER '27.
+    NOT a registered Consent Manager under Rule 4 of DPDP Rules 2025.
+    All fiduciaries (Reliance, BEST, Tata) are software simulators only.
+servers:
+  - url: http://localhost:8000
+    description: Consent Manager Core API (services/api)
+  - url: http://localhost:8001
+    description: Enterprise Fiduciary Simulator Service (services/fiduciary-simulator)
+tags:
+  - name: Auth
+    description: Citizen pseudonymous session management
+  - name: Citizen Dashboard
+    description: Screen 1 & Screen 2 citizen consent APIs
+  - name: Consent Lifecycle
+    description: Explicit grant, withdrawal, and separate erasure requests
+  - name: AI Notice Scanner
+    description: Screen 3 Gemini multimodal privacy notice screening (non-mutating)
+  - name: Audit & Exports
+    description: Screen 4 chronological ledger, receipt verification, and JSON/PDF exports
+  - name: Webhooks & Simulators
+    description: Signed HMAC-SHA-256 webhook dispatch, ACK callbacks, and mock fiduciaries
+  - name: Admin Console (Supporting)
+    description: Separate RBAC-protected DPO/Auditor telemetry and demo reset routes
+
+paths:
+  /api/health:
+    get:
+      tags: [Auth]
+      summary: Service and database health check
+      responses:
+        "200":
+          description: Healthy service status
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthResponse"
+
+  /api/auth/demo-login:
+    post:
+      tags: [Auth]
+      summary: Authenticate pseudonymous citizen session (HMAC phone lookup, no raw phone persisted)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [demo_profile]
+              properties:
+                demo_profile:
+                  type: string
+                  enum: [aarav_demo, priya_demo]
+                preferred_lang:
+                  $ref: "#/components/schemas/LanguageCode"
+      responses:
+        "200":
+          description: Session established via HttpOnly cookie
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CitizenSession"
+
+  /api/auth/logout:
+    post:
+      tags: [Auth]
+      summary: Revoke current citizen JWT (jti denylist) and clear HttpOnly session cookie
+      security: [{ citizenCookieAuth: [] }, { citizenBearerAuth: [] }]
+      responses:
+        "204":
+          description: Session logged out and revoked
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+
+  /api/auth/me:
+    get:
+      tags: [Auth]
+      summary: Return authenticated citizen session metadata
+      security: [{ citizenCookieAuth: [] }, { citizenBearerAuth: [] }]
+      responses:
+        "200":
+          description: Authenticated citizen metadata
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CitizenSession"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+
+  /api/users/{user_id}/preferences:
+    patch:
+      tags: [Auth]
+      summary: Update citizen language preference (en/hi/mr)
+      security: [{ citizenCookieAuth: [] }, { citizenBearerAuth: [] }]
+      parameters:
+        - $ref: "#/components/parameters/UserIdPath"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [preferred_lang]
+              properties:
+                preferred_lang:
+                  $ref: "#/components/schemas/LanguageCode"
+      responses:
+        "200":
+          description: Preference updated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CitizenSession"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+
+  /api/dashboard/{user_id}:
+    get:
+      tags: [Citizen Dashboard]
+      summary: Screen 1 — My Data Footprint summary, deterministic Privacy Health Score, and fiduciary cards
+      security: [{ citizenCookieAuth: [] }, { citizenBearerAuth: [] }]
+      parameters:
+        - $ref: "#/components/parameters/UserIdPath"
+        - name: company
+          in: query
+          schema:
+            type: string
+            enum: [reliance, best, tata]
+        - name: severity
+          in: query
+          schema:
+            type: string
+            enum: [LOW, MEDIUM, HIGH, CRITICAL, LEGAL_HOLD]
+        - name: lang
+          in: query
+          schema:
+            $ref: "#/components/schemas/LanguageCode"
+        - name: category
+          in: query
+          description: Optional UI classification filter
+          schema:
+            type: string
+            enum: ["Active (Required)", "Optional", "Legal Hold", "Risk Flag"]
+      responses:
+        "200":
+          description: Dashboard payload
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DashboardResponse"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+
+  /api/fiduciaries/{fid}/consents:
+    get:
+      tags: [Citizen Dashboard]
+      summary: Screen 2 — Company Detail View with purposes, flow graph, and 3-bullet explanations
+      security: [{ citizenCookieAuth: [] }, { citizenBearerAuth: [] }]
+      parameters:
+        - name: fid
+          in: path
+          required: true
+          description: Fiduciary UUID or canonical slug (reliance, best, tata)
+          schema:
+            type: string
+        - name: lang
+          in: query
+          schema:
+            $ref: "#/components/schemas/LanguageCode"
+        - name: category
+          in: query
+          description: Optional UI classification filter
+          schema:
+            type: string
+            enum: ["Active (Required)", "Optional", "Legal Hold", "Risk Flag"]
+      responses:
+        "200":
+          description: Fiduciary purpose breakdown and mini flow graph
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FiduciaryDetailResponse"
+        "404":
+          $ref: "#/components/responses/NotFoundError"
+
+  /api/consents/toggle:
+    post:
+      tags: [Consent Lifecycle]
+      summary: Screen 2 — Explicitly grant or initiate one-tap withdrawal of an optional consent purpose
+      security: [{ citizenCookieAuth: [] }, { citizenBearerAuth: [] }]
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKeyHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ConsentToggleRequest"
+      responses:
+        "200":
+          description: Idempotent replay of completed toggle or synchronous grant confirmation
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ConsentToggleResponse"
+        "202":
+          description: Withdrawal persisted & signed webhook queued for simulator acknowledgement
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ConsentToggleResponse"
+        "409":
+          $ref: "#/components/responses/ConflictError"
+        "422":
+          $ref: "#/components/responses/UnprocessableError"
+
+  /api/consents/delete-request:
+    post:
+      tags: [Consent Lifecycle]
+      summary: Screen 2 — Request erasure for a withdrawn purpose (distinct from withdrawal; respects legal holds)
+      security: [{ citizenCookieAuth: [] }, { citizenBearerAuth: [] }]
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKeyHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [purpose_id]
+              properties:
+                purpose_id:
+                  type: string
+                  format: uuid
+      responses:
+        "202":
+          description: Deletion request logged & webhook dispatched to simulator
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DeletionRequestResponse"
+        "409":
+          $ref: "#/components/responses/ConflictError"
+        "422":
+          description: Blocked by active statutory legal hold
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+
+  /api/notice/analyze:
+    post:
+      tags: [AI Notice Scanner]
+      summary: Screen 3 — Multimodal Gemini analysis of uploaded privacy notice or pasted text (non-mutating)
+      security: [{ citizenCookieAuth: [] }, { citizenBearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              properties:
+                file:
+                  type: string
+                  format: binary
+                  description: PNG, JPG, WEBP, or PDF up to 5 MB (requires OCR_PII_MASKING_ENABLED=true)
+                notice_text:
+                  type: string
+                  maxLength: 30000
+                output_lang:
+                  $ref: "#/components/schemas/LanguageCode"
+                sample_preset:
+                  type: string
+                  enum: [telecom_signup_dark_patterns, transit_app_excessive_gps]
+          application/json:
+            schema:
+              type: object
+              properties:
+                notice_text:
+                  type: string
+                  maxLength: 30000
+                output_lang:
+                  $ref: "#/components/schemas/LanguageCode"
+                sample_preset:
+                  type: string
+                  enum: [telecom_signup_dark_patterns, transit_app_excessive_gps]
+      responses:
+        "200":
+          description: Structured AI findings and reviewable draft card (zero consent mutations)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NoticeAnalysisResponse"
+        "413":
+          $ref: "#/components/responses/PayloadTooLargeError"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaError"
+        "429":
+          $ref: "#/components/responses/RateLimitError"
+
+  /api/notice/analyses/{user_id}:
+    get:
+      tags: [AI Notice Scanner]
+      summary: Screen 3 — Retrieve recent non-PII AI scan draft cards for the user
+      security: [{ citizenCookieAuth: [] }, { citizenBearerAuth: [] }]
+      parameters:
+        - $ref: "#/components/parameters/UserIdPath"
+      responses:
+        "200":
+          description: List of past scan summaries
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/NoticeAnalysisResponse"
+
+  /api/audit/history/{user_id}:
+    get:
+      tags: [Audit & Exports]
+      summary: Screen 4 — Paginated chronological consent and webhook event timeline
+      security: [{ citizenCookieAuth: [] }, { citizenBearerAuth: [] }]
+      parameters:
+        - $ref: "#/components/parameters/UserIdPath"
+        - name: fiduciary
+          in: query
+          schema:
+            type: string
+            enum: [reliance, best, tata]
+        - name: page
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            default: 1
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 20
+      responses:
+        "200":
+          description: Paginated audit events with hash-chain & receipt references
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuditHistoryResponse"
+
+  /api/audit/export/{user_id}:
+    get:
+      tags: [Audit & Exports]
+      summary: Screen 4 — Downloadable verifiable consent audit export (JSON or PDF)
+      security: [{ citizenCookieAuth: [] }, { citizenBearerAuth: [] }]
+      parameters:
+        - $ref: "#/components/parameters/UserIdPath"
+        - name: format
+          in: query
+          schema:
+            type: string
+            enum: [json, pdf]
+            default: json
+        - name: fiduciary_slug
+          in: query
+          schema:
+            type: string
+            enum: [reliance, best, tata]
+      responses:
+        "200":
+          description: Signed JSON or PDF audit export
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuditExportJson"
+            application/pdf:
+              schema:
+                type: string
+                format: binary
+
+  /api/audit/receipts/{receipt_id}/verify:
+    get:
+      tags: [Audit & Exports]
+      summary: Screen 4 — Cryptographically verify an issued consent receipt and its hash-chain link
+      security: [{ citizenCookieAuth: [] }, { citizenBearerAuth: [] }]
+      parameters:
+        - name: receipt_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: Cryptographic verification report
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ReceiptVerificationResponse"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+        "404":
+          $ref: "#/components/responses/NotFoundError"
+
+  /api/audit/verify-chain/{user_id}:
+    get:
+      tags: [Audit & Exports]
+      summary: Screen 4 — Verify per-user SHA-256 hash-chain continuity across all user audit_events
+      security: [{ citizenCookieAuth: [] }, { citizenBearerAuth: [] }]
+      parameters:
+        - $ref: "#/components/parameters/UserIdPath"
+      responses:
+        "200":
+          description: Per-user hash-chain verification report
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ChainVerificationResponse"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+
+  /api/webhooks/fiduciary-ack:
+    post:
+      tags: [Webhooks & Simulators]
+      summary: Signed callback endpoint receiving fiduciary simulator ACK receipts
+      parameters:
+        - $ref: "#/components/parameters/WebhookSignatureHeader"
+        - $ref: "#/components/parameters/WebhookIdHeader"
+        - $ref: "#/components/parameters/IdempotencyKeyHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/FiduciaryAckPayload"
+      responses:
+        "200":
+          description: ACK verified and consent lifecycle finalized
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "409":
+          $ref: "#/components/responses/ConflictError"
+
+  /mock/{company}/webhook/consent:
+    post:
+      tags: [Webhooks & Simulators]
+      summary: Fiduciary Simulator endpoint (port 8001) verifying HMAC webhooks & transitioning virtual state
+      servers:
+        - url: http://localhost:8001
+      parameters:
+        - name: company
+          in: path
+          required: true
+          schema:
+            type: string
+            enum: [reliance, best, tata]
+        - $ref: "#/components/parameters/WebhookSignatureHeader"
+        - $ref: "#/components/parameters/WebhookIdHeader"
+        - $ref: "#/components/parameters/IdempotencyKeyHeader"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/OutboundWebhookPayload"
+      responses:
+        "200":
+          description: Simulator verified webhook & returned signed acknowledgement receipt
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FiduciaryAckPayload"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "409":
+          $ref: "#/components/responses/ConflictError"
+        "503":
+          description: Simulated transient fiduciary outage (triggers outbox retry)
+
+  /api/admin/auth/login:
+    post:
+      tags: [Admin Console (Supporting)]
+      summary: Authenticate supporting DPO/Auditor operator (Argon2id + distinct ADMIN_JWT_SIGNING_SECRET)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [username, password]
+              properties:
+                username: { type: string, minLength: 3, maxLength: 64 }
+                password: { type: string, minLength: 12, maxLength: 128 }
+      responses:
+        "200":
+          description: Admin session issued (exp <= 30m, aud=aether-admin)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AdminSession"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "429":
+          $ref: "#/components/responses/RateLimitError"
+
+  /api/admin/fiduciaries/health:
+    get:
+      tags: [Admin Console (Supporting)]
+      summary: Supporting Admin/Auditor telemetry on simulated fiduciary health, DLQ counts & AI tier status
+      description: Allowed roles — DPO_VIEWER, AUDITOR, ADMIN.
+      security: [{ adminCookieAuth: [] }, { adminBearerAuth: [] }]
+      responses:
+        "200":
+          description: Aggregated simulator telemetry (zero raw PII)
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+
+  /api/admin/webhooks/deliveries:
+    get:
+      tags: [Admin Console (Supporting)]
+      summary: Inspect outbox webhook deliveries, retry counts, and normalized failure codes
+      description: Allowed roles — DPO_VIEWER, AUDITOR, ADMIN.
+      security: [{ adminCookieAuth: [] }, { adminBearerAuth: [] }]
+      parameters:
+        - name: status
+          in: query
+          schema:
+            $ref: "#/components/schemas/WebhookStatus"
+      responses:
+        "200":
+          description: Paginated pseudonymous webhook delivery list
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+
+  /api/admin/webhooks/{delivery_id}/retry:
+    post:
+      tags: [Admin Console (Supporting)]
+      summary: Re-queue a FAILED_DLQ webhook delivery safely with existing Idempotency-Key
+      description: Allowed roles — AUDITOR, ADMIN (DPO_VIEWER forbidden).
+      security: [{ adminCookieAuth: [] }, { adminBearerAuth: [] }]
+      parameters:
+        - name: delivery_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "202":
+          description: Delivery re-queued for dispatch
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+
+  /api/admin/audit/events:
+    get:
+      tags: [Admin Console (Supporting)]
+      summary: Read-only pseudonymous audit ledger inspection across users (zero raw PII)
+      description: Allowed roles — DPO_VIEWER, AUDITOR, ADMIN.
+      security: [{ adminCookieAuth: [] }, { adminBearerAuth: [] }]
+      responses:
+        "200":
+          description: Pseudonymous audit events list
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+
+  /api/admin/simulator/{company}/faults:
+    patch:
+      tags: [Admin Console (Supporting)]
+      summary: Toggle simulator fault-injection flags for QA/demo testing (non-production only)
+      description: Allowed roles — ADMIN only (requires DEMO_MODE_ENABLED=true).
+      security: [{ adminCookieAuth: [] }, { adminBearerAuth: [] }]
+      parameters:
+        - name: company
+          in: path
+          required: true
+          schema:
+            type: string
+            enum: [reliance, best, tata]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                force_503: { type: boolean }
+                artificial_delay_ms: { type: integer, minimum: 0, maximum: 15000 }
+                force_bad_ack_sig: { type: boolean }
+      responses:
+        "200":
+          description: Fault configuration updated
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+
+  /api/admin/demo/reset:
+    post:
+      tags: [Admin Console (Supporting)]
+      summary: ADMIN-only non-production reset restoring seeded 72/100 demo state (requires DEMO_MODE_ENABLED=true)
+      description: Allowed roles — ADMIN only (never weakens aether_app append-only audit trigger).
+      security: [{ adminCookieAuth: [] }, { adminBearerAuth: [] }]
+      responses:
+        "200":
+          description: Demo data reset completed
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+
+components:
+  securitySchemes:
+    citizenCookieAuth:
+      type: apiKey
+      in: cookie
+      name: aether_citizen_session
+    citizenBearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+    adminCookieAuth:
+      type: apiKey
+      in: cookie
+      name: aether_admin_session
+    adminBearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+
+  parameters:
+    UserIdPath:
+      name: user_id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    IdempotencyKeyHeader:
+      name: Idempotency-Key
+      in: header
+      required: true
+      schema:
+        type: string
+        minLength: 8
+        maxLength: 128
+    WebhookSignatureHeader:
+      name: X-Webhook-Signature
+      in: header
+      required: true
+      description: "Format: t=<unix_seconds>,v1=<hex_hmac_sha256>"
+      schema:
+        type: string
+    WebhookIdHeader:
+      name: X-Webhook-Id
+      in: header
+      required: true
+      schema:
+        type: string
+        format: uuid
+
+  responses:
+    UnauthorizedError:
+      description: Missing, expired, or invalid authentication/signature
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorEnvelope"
+    ForbiddenError:
+      description: Authenticated actor lacks ownership or RBAC permission
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorEnvelope"
+    NotFoundError:
+      description: Resource not found
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorEnvelope"
+    ConflictError:
+      description: Idempotency mismatch, replay detected, or invalid state conflict
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorEnvelope"
+    UnprocessableError:
+      description: Domain constraint rejection (e.g. mandatory purpose withdrawal or active legal hold)
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorEnvelope"
+    PayloadTooLargeError:
+      description: Upload exceeds 5 MB or text exceeds 30,000 characters
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorEnvelope"
+    UnsupportedMediaError:
+      description: Unsupported file MIME/magic type
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorEnvelope"
+    RateLimitError:
+      description: Rate limit exceeded
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorEnvelope"
+
+  schemas:
+    LanguageCode:
+      type: string
+      enum: [en, hi, mr]
+    ConsentStatus:
+      type: string
+      enum: [NOT_GRANTED, GRANTED, WITHDRAWAL_REQUESTED, WITHDRAWN, EXPIRED]
+    ProcessingStatus:
+      type: string
+      enum: [NOT_STARTED, ACTIVE, PAUSED, STOPPED]
+    DeletionStatus:
+      type: string
+      enum: [NONE, ELIGIBLE, DELETION_REQUESTED, DELETION_ACKNOWLEDGED, SIMULATED_DELETED, BLOCKED_BY_LEGAL_HOLD]
+    RetentionStatus:
+      type: string
+      enum: [NONE, STATUTORY_AUDIT_7YR, FIDUCIARY_LEGAL_HOLD, EXPIRED_PURGE_ELIGIBLE]
+    WebhookStatus:
+      type: string
+      enum: [NOT_APPLICABLE, PENDING, DISPATCHED, RETRYING, ACKNOWLEDGED, FAILED_DLQ]
+    RiskSeverity:
+      type: string
+      enum: [LOW, MEDIUM, HIGH, CRITICAL]
+
+    HealthResponse:
+      type: object
+      required: [status, service, database, is_registered_consent_manager]
+      properties:
+        status: { type: string, enum: [ok, degraded] }
+        service: { type: string }
+        database: { type: string, enum: [connected, unreachable] }
+        is_registered_consent_manager: { type: boolean, const: false }
+
+    CitizenSession:
+      type: object
+      required: [user_id, display_alias, preferred_lang, is_demo_user]
+      properties:
+        user_id: { type: string, format: uuid }
+        display_alias: { type: string }
+        preferred_lang: { $ref: "#/components/schemas/LanguageCode" }
+        is_demo_user: { type: boolean }
+
+    ScoreBreakdownItem:
+      type: object
+      required: [factor, count, delta]
+      properties:
+        factor: { type: string }
+        count: { type: integer }
+        delta: { type: integer }
+
+    DashboardFiduciaryCard:
+      type: object
+      required: [id, slug, name, category, dpdp_score, is_simulator, active_optional_count, mandatory_count, legal_hold_count, risk_flag_count, highest_risk_severity]
+      properties:
+        id: { type: string, format: uuid }
+        slug: { type: string, enum: [reliance, best, tata] }
+        name: { type: string }
+        category: { type: string }
+        dpdp_score: { type: integer, minimum: 0, maximum: 100 }
+        is_simulator: { type: boolean, const: true }
+        active_optional_count: { type: integer }
+        mandatory_count: { type: integer }
+        legal_hold_count: { type: integer }
+        risk_flag_count: { type: integer }
+        highest_risk_severity: { $ref: "#/components/schemas/RiskSeverity" }
+        last_webhook_status: { $ref: "#/components/schemas/WebhookStatus" }
+
+    DashboardResponse:
+      type: object
+      required: [user_id, preferred_lang, prototype_notice, privacy_health_score, summary, fiduciaries]
+      properties:
+        user_id: { type: string, format: uuid }
+        preferred_lang: { $ref: "#/components/schemas/LanguageCode" }
+        prototype_notice:
+          type: object
+          properties:
+            is_registered_consent_manager: { type: boolean, const: false }
+            fiduciary_integrations_mode: { type: string, const: SIMULATED_ONLY }
+        privacy_health_score:
+          type: object
+          required: [score, base_score, breakdown]
+          properties:
+            score: { type: integer, minimum: 0, maximum: 100 }
+            base_score: { type: integer, const: 100 }
+            breakdown:
+              type: array
+              items: { $ref: "#/components/schemas/ScoreBreakdownItem" }
+        summary:
+          type: object
+          properties:
+            connected_fiduciaries: { type: integer }
+            active_optional_consents: { type: integer }
+            mandatory_or_legal_hold_count: { type: integer }
+            risk_flag_count: { type: integer }
+        fiduciaries:
+          type: array
+          items: { $ref: "#/components/schemas/DashboardFiduciaryCard" }
+
+    PurposeItem:
+      type: object
+      required: [purpose_id, user_consent_id, purpose_code, data_type, is_mandatory, ui_classifications, risk_severity, consent_status, processing_status, deletion_status, retention_status, localized_summary]
+      properties:
+        purpose_id: { type: string, format: uuid }
+        user_consent_id: { type: string, format: uuid }
+        purpose_code: { type: string }
+        data_type: { type: string }
+        is_mandatory: { type: boolean }
+        ui_classifications:
+          type: array
+          items:
+            type: string
+            enum: ["Active (Required)", "Optional", "Legal Hold", "Risk Flag"]
+        risk_severity: { $ref: "#/components/schemas/RiskSeverity" }
+        risk_reason_code: { type: [string, "null"] }
+        consent_status: { $ref: "#/components/schemas/ConsentStatus" }
+        processing_status: { $ref: "#/components/schemas/ProcessingStatus" }
+        deletion_status: { $ref: "#/components/schemas/DeletionStatus" }
+        retention_status: { $ref: "#/components/schemas/RetentionStatus" }
+        legal_hold_reason: { type: [string, "null"] }
+        legal_hold_basis: { type: [string, "null"] }
+        legal_hold_expires_at: { type: [string, "null"], format: date-time }
+        last_webhook_status: { $ref: "#/components/schemas/WebhookStatus" }
+        localized_summary:
+          type: object
+          required: [title, bullets, withdrawal_consequence]
+          properties:
+            title: { type: string }
+            bullets:
+              type: array
+              minItems: 3
+              maxItems: 3
+              items: { type: string }
+            withdrawal_consequence: { type: string }
+
+    FiduciaryDetailResponse:
+      type: object
+      required: [fiduciary, data_flow_graph, purposes]
+      properties:
+        fiduciary: { $ref: "#/components/schemas/DashboardFiduciaryCard" }
+        data_flow_graph:
+          type: object
+          properties:
+            nodes: { type: array, items: { type: object } }
+            edges: { type: array, items: { type: object } }
+        purposes:
+          type: array
+          items: { $ref: "#/components/schemas/PurposeItem" }
+
+    ConsentToggleRequest:
+      type: object
+      required: [purpose_id, action]
+      properties:
+        purpose_id: { type: string, format: uuid }
+        action: { type: string, enum: [GRANT, WITHDRAW] }
+        reason_code:
+          type: string
+          enum: [NO_LONGER_NEEDED, PRIVACY_CONCERN, EXCESSIVE_PROFILING, PREFER_ALTERNATIVE, OTHER]
+
+    AdminSession:
+      type: object
+      required: [operator_id, username, role, expires_at]
+      properties:
+        operator_id: { type: string, format: uuid }
+        username: { type: string }
+        role: { type: string, enum: [DPO_VIEWER, AUDITOR, ADMIN] }
+        expires_at: { type: string, format: date-time }
+
+    ChainVerificationResponse:
+      type: object
+      required: [user_id, total_events, chain_integrity_verified, verified_at]
+      properties:
+        user_id: { type: string, format: uuid }
+        total_events: { type: integer }
+        chain_integrity_verified: { type: boolean }
+        broken_at_user_chain_seq: { type: [integer, "null"] }
+        verified_at: { type: string, format: date-time }
+
+    ConsentToggleResponse:
+      type: object
+      required: [user_consent_id, correlation_id, consent_status, processing_status, deletion_status, retention_status, webhook_delivery_status, updated_privacy_health_score, audit_event_id, disclaimer]
+      properties:
+        user_consent_id: { type: string, format: uuid }
+        correlation_id: { type: string, format: uuid }
+        consent_status: { $ref: "#/components/schemas/ConsentStatus" }
+        processing_status: { $ref: "#/components/schemas/ProcessingStatus" }
+        deletion_status: { $ref: "#/components/schemas/DeletionStatus" }
+        retention_status: { $ref: "#/components/schemas/RetentionStatus" }
+        webhook_delivery_status: { $ref: "#/components/schemas/WebhookStatus" }
+        updated_privacy_health_score: { type: integer }
+        audit_event_id: { type: string, format: uuid }
+        disclaimer: { type: string }
+
+    DeletionRequestResponse:
+      type: object
+      required: [user_consent_id, correlation_id, deletion_status, webhook_delivery_status, audit_event_id, disclaimer]
+      properties:
+        user_consent_id: { type: string, format: uuid }
+        correlation_id: { type: string, format: uuid }
+        deletion_status: { $ref: "#/components/schemas/DeletionStatus" }
+        webhook_delivery_status: { $ref: "#/components/schemas/WebhookStatus" }
+        audit_event_id: { type: string, format: uuid }
+        disclaimer: { type: string }
+
+    NoticeIssue:
+      type: object
+      required: [issue_type, severity, confidence, evidence_quote, interpretation, recommendation_localized]
+      properties:
+        issue_type:
+          type: string
+          enum: [BUNDLED_CONSENT, PRE_TICKED_CHECKBOX, EXCESSIVE_COLLECTION, UNCLEAR_PURPOSE, MISSING_WITHDRAWAL, SUSPICIOUS_DARK_PATTERN]
+        severity: { $ref: "#/components/schemas/RiskSeverity" }
+        confidence: { type: number, minimum: 0.0, maximum: 1.0 }
+        evidence_quote: { type: string }
+        interpretation: { type: string }
+        recommendation_localized: { type: string }
+
+    NoticeAnalysisResponse:
+      type: object
+      required: [analysis_id, output_lang, pii_redacted, redacted_entity_count, extracted_data_categories, declared_purposes, detected_issues, overall_risk_score, requires_human_review, reviewable_draft_card, mutated_consents, disclaimer]
+      properties:
+        analysis_id: { type: string, format: uuid }
+        output_lang: { $ref: "#/components/schemas/LanguageCode" }
+        pii_redacted: { type: boolean }
+        redacted_entity_count: { type: integer }
+        extracted_data_categories:
+          type: array
+          items:
+            type: object
+            properties:
+              category: { type: string }
+              necessity: { type: string, enum: [MANDATORY_FOR_SERVICE, OPTIONAL, POTENTIALLY_EXCESSIVE] }
+              evidence_quote: { type: string }
+        declared_purposes:
+          type: array
+          items:
+            type: object
+            properties:
+              purpose: { type: string }
+              is_mandatory: { type: boolean }
+              evidence_quote: { type: string }
+        detected_issues:
+          type: array
+          items: { $ref: "#/components/schemas/NoticeIssue" }
+        overall_risk_score: { type: number, minimum: 0.0, maximum: 1.0 }
+        requires_human_review: { type: boolean }
+        human_review_reason: { type: [string, "null"] }
+        localized_plain_summary: { type: string }
+        reviewable_draft_card:
+          type: object
+          properties:
+            status: { type: string, const: DRAFT_REVIEW_ONLY }
+            suggested_actions: { type: array, items: { type: string } }
+        mutated_consents: { type: boolean, const: false }
+        disclaimer: { type: string }
+
+    AuditTimelineItem:
+      type: object
+      required: [audit_event_id, user_id, user_chain_seq, fiduciary_slug, user_consent_id, correlation_id, idempotency_key, action, before_state, after_state, webhook_status, event_hash, prev_event_hash, created_at]
+      properties:
+        audit_event_id: { type: string, format: uuid }
+        user_id: { type: string, format: uuid }
+        user_chain_seq: { type: integer }
+        fiduciary_slug: { type: string }
+        user_consent_id: { type: string, format: uuid }
+        correlation_id: { type: string, format: uuid }
+        idempotency_key: { type: string }
+        action: { type: string }
+        reason_code: { type: [string, "null"] }
+        before_state: { type: object }
+        after_state: { type: object }
+        webhook_status: { $ref: "#/components/schemas/WebhookStatus" }
+        simulator_tx_ref: { type: [string, "null"] }
+        receipt_id: { type: [string, "null"], format: uuid }
+        receipt_key_id: { type: [string, "null"] }
+        ed25519_signature: { type: [string, "null"] }
+        event_hash: { type: string }
+        prev_event_hash: { type: string }
+        created_at: { type: string, format: date-time }
+
+    AuditHistoryResponse:
+      type: object
+      required: [user_id, total, page, items]
+      properties:
+        user_id: { type: string, format: uuid }
+        total: { type: integer }
+        page: { type: integer }
+        items:
+          type: array
+          items: { $ref: "#/components/schemas/AuditTimelineItem" }
+
+    AuditExportJson:
+      type: object
+      required: [export_metadata, chain_integrity_verified, receipt_public_keys, events]
+      properties:
+        export_metadata:
+          type: object
+          properties:
+            generated_at: { type: string, format: date-time }
+            is_registered_consent_manager: { type: boolean, const: false }
+            what_this_proves: { type: array, items: { type: string } }
+            what_this_does_not_prove: { type: array, items: { type: string } }
+        chain_integrity_verified: { type: boolean }
+        receipt_public_keys:
+          type: object
+          additionalProperties:
+            type: string
+          description: Map of Ed25519 key_id to public key for multi-key offline verification
+        events:
+          type: array
+          items: { $ref: "#/components/schemas/AuditTimelineItem" }
+
+    ReceiptVerificationResponse:
+      type: object
+      required: [receipt_id, receipt_ref, signature_valid, hash_chain_valid, verified_at, scope_notice]
+      properties:
+        receipt_id: { type: string, format: uuid }
+        receipt_ref: { type: string }
+        signature_valid: { type: boolean }
+        hash_chain_valid: { type: boolean }
+        verified_at: { type: string, format: date-time }
+        scope_notice: { type: string }
+
+    OutboundWebhookPayload:
+      type: object
+      required: [event_type, correlation_id, fiduciary_slug, pairwise_subject_id, purpose_code, consent_id, consent_status, timestamp]
+      properties:
+        event_type:
+          type: string
+          enum: [consent.granted, consent.withdrawal, deletion.requested]
+        correlation_id: { type: string, format: uuid }
+        fiduciary_slug: { type: string, enum: [reliance, best, tata] }
+        pairwise_subject_id: { type: string }
+        purpose_code: { type: string }
+        consent_id: { type: string, format: uuid }
+        consent_status: { $ref: "#/components/schemas/ConsentStatus" }
+        timestamp: { type: string, format: date-time }
+
+    FiduciaryAckPayload:
+      type: object
+      required: [event_type, correlation_id, fiduciary_slug, consent_id, simulator_state, simulator_tx_ref, is_simulated, acknowledged_at]
+      properties:
+        event_type:
+          type: string
+          enum: [consent.acknowledged, withdrawal.acknowledged, processing.stopped, deletion.acknowledged, deletion.blocked_legal_hold]
+        correlation_id: { type: string, format: uuid }
+        fiduciary_slug: { type: string, enum: [reliance, best, tata] }
+        consent_id: { type: string, format: uuid }
+        simulator_state: { type: string, enum: [ACTIVE, PAUSED, DELETED, LEGAL_HOLD_LOCKED] }
+        simulator_tx_ref: { type: string }
+        is_simulated: { type: boolean, const: true }
+        acknowledged_at: { type: string, format: date-time }
+
+    ErrorEnvelope:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code: { type: string }
+            message: { type: string }
+            correlation_id: { type: [string, "null"] }
+            details: { type: object }
