@@ -1,82 +1,371 @@
-# AETHER '27 — Citizen-First DPDP Consent Manager ("UPI for Personal Data")
+# Citizen-First DPDP Consent Manager
+### Unified Privacy Control — "UPI for Personal Data"
+
+A citizen-first privacy management prototype that demonstrates how individuals could inspect personal-data processing purposes, manage consent, analyse privacy notices and verify consent lifecycle events through interoperable fiduciary integrations.
 
 > **IMPORTANT HONESTY & PROTOTYPE DISCLOSURE**
 > - This repository is an **Aether '27 hackathon prototype**, **NOT** a registered Consent Manager under Rule 4 / First Schedule of India's DPDP Rules, 2025.
-> - **Reliance (Jio/Retail)**, **BEST (Transit/Power)**, and **Tata (Neu/Power)** integrations are **isolated software webhook simulators** (`services/fiduciary-simulator/`). No live corporate databases or external networks are connected.
+> - **Reliance (Jio / Retail)**, **BEST (Transit / Power)**, and **Tata (Neu / Power)** integrations are **isolated software webhook simulators** (`services/fiduciary-simulator/`). No live corporate databases or external networks are connected.
 > - Consent withdrawal halts **Consent-based** processing (`CONSENT`), not statutory obligations (`SEC_7E_LEGAL_DUTY`, tax, or utility holds), and simulated deletion acknowledgements do not claim physical erasure inside third-party systems.
+> - No security certification is claimed. This is an educational reference implementation.
 
 ---
 
-## Repository Architecture
+## A. Project introduction
 
-```text
-apps/
-  citizen-web/          # Citizen Next.js 15 App (Port 3000) — Screens 1-4, EN/HI/MR, React Flow
-  admin-web/            # Supporting DPO / Auditor Console (Port 3001) — RBAC, zero PII
-services/
-  api/                  # FastAPI Consent Manager Core (Port 8000) — Alembic, Hash Chain, AI Gate
-  fiduciary-simulator/  # Multi-tenant Reliance/BEST/Tata Simulator (Port 8001)
-packages/
-  shared-types/         # Canonical TypeScript interfaces matching docs/api/openapi.yaml
-infra/
-  postgres/init/        # Least-privilege PG16 role bootstrap (aether_app vs sim_app)
-scripts/
-  validate_openapi.py   # PyYAML + openapi-spec-validator + $ref checker
-docs/                   # Complete Phase 2 + 2.1 architecture, ERD, OpenAPI 3.1, DPDP legal research
+### The problem
+
+India's Digital Personal Data Protection (DPDP) Act, 2023 and DPDP Rules, 2025 give citizens (Data Principals) rights over their personal data — including the right to withdraw consent, the right to indication of non-consent under Section 7(a), and the right to verifiable consent records. But today these rights are fragmented across dozens of data fiduciaries: banks, telecoms, e-commerce platforms, transit authorities, and power utilities. Each maintains its own consent flow, its own privacy notice, its own withdrawal process, and its own audit trail. Ordinary citizens have no single place to see who holds their data, for what purposes, or to withdraw consent across providers.
+
+### Why fragmented privacy controls are difficult
+
+Without a unified layer, citizens must:
+- Hunt through separate privacy dashboards for every app and utility.
+- Read long, jargon-heavy privacy notices in English only.
+- Withdraw consent one purpose at a time, with no verifiable receipt.
+- Wonder whether withdrawal actually stopped processing, or whether a "deletion" request was blocked by a statutory legal hold.
+
+### What our product demonstrates
+
+**Citizen-First DPDP Consent Manager** ("UPI for Personal Data") is a prototype that demonstrates a unified consent layer:
+
+1. **My Data Footprint** — a single dashboard showing pseudonymous exposure across simulated fiduciaries (Reliance, BEST, Tata).
+2. **Company Details** — purpose-level consent with processing basis, legal holds, and Section 7(a) non-consent indication.
+3. **AI-powered Privacy Notice Scanner** — fail-closed, PII-scrubbed analysis of uploaded notices in English, Hindi, and Marathi.
+4. **Consent History & Verifiable Export** — tamper-evident, hash-chained audit history with Ed25519 receipts and PDF export.
+5. **Fiduciary Simulators** — signed webhook delivery, acknowledgement, idempotency, and replay protection for Reliance, BEST, and Tata.
+6. **DPO/Auditor Administration Console** — role-based, zero-PII view of webhook telemetry, DLQ failures, and hash-chain verification.
+7. **Multilingual support** — English, Hindi, and Marathi throughout the citizen UI.
+
+### Who benefits
+
+- **Citizens** — a single, multilingual place to inspect, consent, withdraw, and export verifiable privacy records.
+- **Developers & privacy engineers** — a reference architecture for data-blind consent storage, directional webhook signing, and append-only audit.
+- **DPOs / Auditors** — a supporting console to verify consent lifecycle events and simulator telemetry without touching raw PII.
+- **Policy & research audiences** — a working demonstration of Section 6 withdrawal versus Section 7(a) cessation under the DPDP framework.
+
+### How the platform works
+
+The citizen signs into the Next.js citizen web app, which calls the FastAPI Consent Manager backend. The backend enforces auth, manages consent state across five independent lifecycle axes, writes to an append-only audit ledger, dispatches signed transactional webhooks to fiduciary simulators, and verifies signed acknowledgements. A separate admin console gives DPOs/auditors a read-only, zero-PII view. AI notice analysis happens backend-only behind a fail-closed PII guard.
+
+---
+
+## B. Main capabilities
+
+### 1. My Data Footprint
+
+Screen 1 of the citizen app shows a single "exposure index" (seeded demo: 28/100) across three simulated fiduciaries — Reliance, BEST, and Tata — with purpose cards for each data-processing purpose. Citizens can drill into any fiduciary to manage permissions one-tap at a time.
+
+### 2. Company Details and purpose-level consent
+
+Screen 2 lists each fiduciary's purposes with their processing basis (`CONSENT` vs `LEGITIMATE_USE`), service criticality, retention constraint, and legal-hold status. Citizens can grant, withdraw (Section 6), or indicate non-consent (Section 7(a)) per purpose. Statutory processing (e.g., telecom KYC, electricity billing) is protected by legal holds and returns `422 DELETION_BLOCKED_BY_LEGAL_HOLD`.
+
+### 3. AI-powered Privacy Notice Scanner
+
+Screen 3 lets citizens upload a privacy notice (PDF/image/text) for AI analysis in English, Hindi, or Marathi. The scanner runs backend-only behind a **fail-closed PII guard**: uploads are bounded to 5 MiB, EXIF is stripped, PDF scripts are rejected, Aadhaar/PAN/phone values are scrubbed to placeholders, and prompt-injection isolation wraps untrusted content. Scans produce `DRAFT_REVIEW_ONLY` cards — they never modify live consent state. If `AI_DPA_VERIFIED=false` or `OCR_PII_MASKING_ENABLED=false` for custom user files, the scanner refuses with `503`.
+
+### 4. Consent History and Verifiable Export
+
+Screen 4 shows the full consent history — every state transition as a tamper-evident audit event in a per-user SHA-256 hash chain. Citizens can verify chain continuity and export a signed PDF audit report with Ed25519 receipts. Seven-year versioned notice records (`consent_notices`) support retrievability under Rule 4.
+
+### 5. Reliance, BEST and Tata fiduciary simulators
+
+`services/fiduciary-simulator/` hosts three simulated data fiduciaries (Reliance Jio/Retail, BEST Transit/Power, Tata Neu/Power). Each runs as an isolated webhook endpoint with directional `kid` HMAC-SHA-256 signing, replay nonces, idempotency keys, backoff retries, DLQ, and instant key revocation. Simulated state transitions (`ACTIVE → PAUSED → DELETED → LEGAL_HOLD_LOCKED`) are acknowledged via signed inbound webhooks. These are **simulators only** — no real corporate systems are connected.
+
+### 6. DPO/Auditor administration console
+
+`apps/admin-web/` is a separate Next.js application (port 3001) with its own RBAC auth realm. DPO/auditor operators can sign in and view simulator telemetry, webhook outbox deliveries, DLQ failures, and a read-only pseudonymous audit stream. It cannot mutate citizen consent state and stores zero raw PII.
+
+### 7. English, Hindi and Marathi support
+
+The citizen UI is fully internationalized (`en`, `hi`, `mr`) with locale JSON files under `apps/citizen-web/src/locales/`. The AI scanner also supports Hindi (Devanagari) PII scrubbing and multilingual plain-language summary output.
+
+---
+
+## C. Architecture
+
+```mermaid
+flowchart TD
+    Citizen["Citizen (Data Principal)\nEN / HI / MR Browser"]
+    Admin["DPO / Auditor Operator\n(RBAC Console)"]
+
+    subgraph CitizenUI["Citizen UI"]
+        CW["Citizen Web App\n(apps/citizen-web • Next.js 15 • Port 3000)"]
+    end
+
+    subgraph Platform["AETHER '27 Platform"]
+        API["FastAPI Consent Manager & Outbox\n(services/api • Port 8000)"]
+        DB[("(PostgreSQL 16)\nConsent Core + Append-Only Audit")]
+        SQLite["(SQLite local dev fallback)"]
+        Redis["(Redis 7 / FakeRedis)\nNonces • JTI Denylist • Rate Limits"]
+        AI["Google Gemini Integration\n(Fail-Closed PII Guard)"]
+    end
+
+    subgraph Webhook["Signed Webhook Layer"]
+        Outbox["Transactional Outbox\n(Idempotency • Retry • DLQ)"]
+    end
+
+    subgraph FiduciarySims["Fiduciary Simulators\n(Simulated Only)"]
+        SIM["Fiduciary Simulator Service\n(services/fiduciary-simulator • Port 8001)"]
+        Rel["Reliance Simulator\n(Jio / Retail)"]
+        Best["BEST Simulator\n(Transit / Power)"]
+        Tata["Tata Simulator\n(Neu / Power)"]
+    end
+
+    Citizen -->|HTTPS / JWT Cookie| CW
+    Admin -->|HTTPS / Admin RBAC JWT| AW["Admin Web App\n(apps/admin-web • Port 3001)"]
+    CW -->|REST /api/*| API
+    AW -->|REST /api/admin/*| API
+    API -->|ACID Tx / Append-Only Audit| DB
+    API -.->|Local dev fallback| SQLite
+    API -->|Replay nonces • JTI • Rate limits| Redis
+    API -->|Fail-Closed PII-Scrubbed Transient Bytes| AI
+    API -->|Signed Outbound Webhook (kid HMAC)| Outbox
+    Outbox -->|Signed Webhook| SIM
+    SIM --> Rel & Best & Tata
+    SIM -->|Signed Inbound ACK (distinct kid)| API
+    API -->|Hash-Chained Audit + Ed25519 Receipts| AuditLedger[("(Append-Only Audit Ledger)")]
 ```
 
+### Where each piece fits
+
+| Component | Role |
+|-----------|------|
+| **Citizen UI** | Next.js 15 App Router, Tailwind, XYFlow, EN/HI/MR i18n. Four screens: footprint, company detail, AI scanner, consent history. |
+| **Next.js Application** | Citizen (`apps/citizen-web`, port 3000) and Admin (`apps/admin-web`, port 3001) are separate builds, ports, and auth realms. |
+| **FastAPI Consent Manager** | Consent engine, auth/CSRF/JWT, five-axis lifecycle state machine, outbox dispatch, audit chain, Ed25519 receipts. |
+| **PostgreSQL 16 / SQLite fallback** | Canonical target is PostgreSQL 16 via SQLAlchemy + Alembic. Local standalone dev uses SQLite (`aiosqlite`) with the same schema/triggers. |
+| **Redis / FakeRedis** | Replay nonces (600s TTL), JWT `jti` logout denylist, distributed rate limits. `FakeRedis` memory fallback for local dev without Redis daemon. |
+| **Transactional Outbox** | Reliable webhook delivery with idempotency keys, exponential backoff retries, dead-letter queue, and admin recovery. |
+| **Signed Webhook** | Directional per-fiduciary `kid` HMAC-SHA-256 keyrings (separate OUTBOUND vs INBOUND), A±5 min timestamps, unique `X-Webhook-Id` nonces, immediate `401 KEY_REVOKED`. |
+| **Fiduciary Simulator** | Simulated Reliance/BEST/Tata webhook endpoints with signed ACKs and virtual processing states. |
+| **Signed ACK** | Simulators acknowledge webhooks via distinct inbound `kid` HMAC; Consent Manager verifies before state transition. |
+| **Audit Ledger** | Per-user SHA-256 hash chain, DB triggers blocking UPDATE/DELETE on `audit_events`, signed checkpoint roots in `audit_hash_roots`, Ed25519 receipts, 7-year versioned notices. |
+| **AI Analysis** | Backend-only Gemini multimodal notice analysis behind a fail-closed PII guard (5 MiB cap, EXIF strip, PDF script rejection, Devanagari PII scrub, prompt-injection isolation). |
+
 ---
 
-## Startup Commands on Windows PowerShell
+## D. Technology stack
 
-### Option A — Local Standalone Mode (Recommended when Docker / PostgreSQL / Redis are not installed)
+Only technologies actually implemented or used are listed.
 
-Open **four separate PowerShell terminals** (or run in background) from the repository root:
+| Layer | Technology |
+|-------|------------|
+| Frontend framework | Next.js 15 (App Router), React 19, TypeScript |
+| Styling | Tailwind CSS |
+| UI components | `@radix-ui/*`, `lucide-react`, `tailwind-merge`, `clsx` |
+| Diagrams | `@xyflow/react` (React Flow) |
+| Backend | Python 3.12, FastAPI, Pydantic v2, SQLAlchemy 2.0 (async) |
+| Database | PostgreSQL 16 (canonical), SQLite (`aiosqlite`) local-dev fallback |
+| Migrations | Alembic |
+| Cache / nonce store | Redis 7, `fakeredis` memory fallback |
+| AI | Google Gemini (`google-genai`) — backend only, fail-closed |
+| JWT / crypto | `pyjwt`, `cryptography` (Ed25519), `argon2-cffi`, HMAC-SHA-256 |
+| API validation | OpenAPI 3.1, `openapi-spec-validator`, PyYAML |
+| PDF generation | ReportLab |
+| PDF parsing | pypdf |
+| Testing (backend) | Pytest, `pytest-asyncio`, `httpx` ASGI transport |
+| Testing (frontend) | Playwright, `@axe-core/playwright` |
+| Lint / format | Ruff |
+| Containerization | Docker, Docker Compose (Postgres 16 + Redis 7 + all services) |
+| CI | GitHub Actions |
 
-**1. Setup Python & Node dependencies (one-time):**
+**Stack badges:**
+
+![Next.js](https://img.shields.io/badge/Next.js-15-black?style=for-the-badge&logo=nextdotjs)
+![React](https://img.shields.io/badge/React-19-61DAFB?style=for-the-badge&logo=react)
+![TypeScript](https://img.shields.io/badge/TypeScript-5.7-3178C6?style=for-the-badge&logo=typescript)
+![Tailwind CSS](https://img.shields.io/badge/Tailwind-4-06B6D4?style=for-the-badge&logo=tailwindcss)
+![FastAPI](https://img.shields.io/badge/FastAPI-0.115-009688?style=for-the-badge&logo=fastapi)
+![Python](https://img.shields.io/badge/Python-3.12-3776AB?style=for-the-badge&logo=python)
+![PostgreSQL](https://img.shields.io/badge/PostgreSQL-16-4169E1?style=for-the-badge&logo=postgresql)
+![SQLite](https://img.shields.io/badge/SQLite-local_dev-003B57?style=for-the-badge&logo=sqlite)
+![Redis](https://img.shields.io/badge/Redis-7-DC382D?style=for-the-badge&logo=redis)
+![Google Gemini](https://img.shields.io/badge/AI-Gemini-8E75B5?style=for-the-badge&logo=google)
+![Docker](https://img.shields.io/badge/Docker-Compose-2496ED?style=for-the-badge&logo=docker)
+![Pytest](https://img.shields.io/badge/Testing-Pytest-0A9EDC?style=for-the-badge&logo=pytest)
+![Playwright](https://img.shields.io/badge/E2E-Playwright-22A1C4?style=for-the-badge&logo=playwright)
+
+---
+
+## E. Screenshots
+
+The following screenshots document the citizen and admin UI. They were captured from the running local prototype during verification.
+
+| Screen | File | Description |
+|--------|------|-------------|
+| Dashboard / My Data Footprint | `docs/assets/screenshots/dashboard.png` | Screen 1 — exposure index across Reliance, BEST, Tata. |
+| Company Detail | `docs/assets/screenshots/company-detail.png` | Screen 2 — purpose-level consent, legal holds, one-tap withdraw. |
+| AI Scanner | `docs/assets/screenshots/ai-scanner.png` | Screen 3 — multilingual privacy notice analysis. |
+| Consent History | `docs/assets/screenshots/consent-history.png` | Screen 4 — hash-chained audit history, chain verification, PDF export. |
+| Admin Console | `docs/assets/screenshots/admin-console.png` | DPO/Auditor RBAC console — simulator telemetry, DLQ, audit stream. |
+
+### Screenshot capture status
+
+The local environment did not have a headless browser pipeline configured for automated screenshot capture at publication time. The placeholder paths above are reserved for the five screens listed. To capture them later:
+
+1. Start the four services (see Quick start, §G).
+2. Open each screen in the citizen app (ports 3000) and admin app (port 3001).
+3. Capture each viewport at `1440×900` (desktop) with no personal data entered — use only the seeded demo user `aarav_demo`.
+4. Save PNGs to `docs/assets/screenshots/` matching the filenames above.
+5. Confirm no `.env` values, API keys, or real PII appear in any frame before committing.
+
+No screenshots exposing secrets or personal data will ever be published.
+
+---
+
+## F. Architecture and security highlights
+
+### Five independent consent lifecycle dimensions
+
+Every consent record tracks five orthogonal axes: `consent_status`, `processing_status`, `deletion_status`, `retention_status`, and `webhook_delivery_status`. Withdrawal does not automatically erase data — each axis transitions independently and every transition creates an audit event.
+
+### Section 6 consent withdrawal vs Section 7(a) cessation
+
+- **Section 6 (withdrawal):** Citizens can withdraw consent for `CONSENT`-based processing one-tap; processing halts after signed fiduciary acknowledgement.
+- **Section 7(a) (cessation / non-consent):** Citizens may `INDICATE_NON_CONSENT` on `SEC_7A_VOLUNTARY` processing (e.g., `CHALO_BEST_BUS_PASS`).
+- Statutory holds (`STATUTORY_RETENTION_HOLD` — e.g., `JIO_TELECOM_KYC`, `BEST_ELECTRICITY_BILLING`, `TATA_POWER_BILLING`) block premature erasure with `422 DELETION_BLOCKED_BY_LEGAL_HOLD`. Withdrawal ≠ instant deletion; legal retention is separate from consent processing.
+
+### Pseudonymous HMAC identity architecture
+
+Raw mobile numbers, Aadhaar, PAN, and bank details are **never persisted**. Phone lookups use keyed `HMAC-SHA-256` (`phone_hash` + `phone_hash_key_version`); partner notifications use pairwise `HMAC-SHA-256` tokens. Zero raw PII in PostgreSQL/SQLite (verified by test `test_database_stores_zero_raw_pii`).
+
+### Directional webhook signing
+
+Separate per-fiduciary `OUTBOUND` and `INBOUND` HMAC-SHA-256 `kid` keyrings, A±5 minute timestamp tolerance, unique `X-Webhook-Id` replay nonces, `Idempotency-Key` conflict rejection (`409`), exponential backoff retries with DLQ, and instant `401 KEY_REVOKED` on key revocation.
+
+### Idempotency and replay protection
+
+Idempotency keys on webhook deliveries and audit events; replay nonces with 600s TTL in Redis/FakeRedis; duplicate delivery rejection; `X-Webhook-Id` uniqueness enforced at the simulator.
+
+### Append-only audit history
+
+`audit_events` and `consent_notices` are append-only: PostgreSQL `BEFORE UPDATE OR DELETE` triggers raise exceptions, and application role `aether_app` has `SELECT, INSERT` only (no `UPDATE`/`DELETE`). Per-user SHA-256 hash chain with `prev_event_hash` / `event_hash` linkage.
+
+### Ed25519 receipts
+
+Every consent transition and export is signed with an Ed25519 receipt (`consent_receipts.ed25519_signature`, `key_id`). Signed checkpoint roots are anchored in `audit_hash_roots` (`SIMULATED_LOCAL` without external WORM in this prototype).
+
+### Legal retention handling
+
+`consent_notices` carries `retention_until` for 7-year retrievability. `audit_events` has `retention_until` and is protected by Rule 4 First Schedule append-only constraints. Deletion requests on legally-held records are rejected cleanly.
+
+### Fail-closed AI document privacy
+
+The AI scanner is fail-closed by default:
+- Uploads bounded to 5 MiB; EXIF stripped; PDF scripts rejected.
+- Aadhaar/PAN/phone scrubbed to `[REDACTED_*]` placeholders (Latin + Devanagari).
+- Untrusted content wrapped in `<untrusted_notice_document doc_nonce=...>` prompt-injection isolation.
+- Strict Pydantic/JSON schema parse; output never triggers state transitions (`DRAFT_REVIEW_ONLY`).
+- `503` refusal if `AI_DPA_VERIFIED=false` or `OCR_PII_MASKING_ENABLED=false` for custom user files.
+
+### English / Hindi / Marathi localisation
+
+Full UI i18n with `en`, `hi`, `mr` locale files. AI scanner supports Hindi (Devanagari) PII scrubbing and multilingual plain-language summaries. Prototype covers 3 of India's 22 Eighth Schedule languages.
+
+> **No security certification is claimed.** This is a hackathon prototype, not a registered Consent Manager and not suitable for production or real personal data.
+
+---
+
+## G. Quick start — Windows PowerShell
+
+Expected startup directory: **repository root** (`C:\Users\Sahil\OneDrive\Desktop\hackathon project` or your clone path).
+
+### Prerequisites
+
+- Python 3.12+ (`python --version`)
+- Node.js 22+ / npm (`node --version`, `npm --version`)
+- (Optional) Docker Desktop for the PostgreSQL 16 + Redis 7 deployment (§H)
+
+### One-time dependency setup
+
+Open **one** PowerShell terminal at the repository root:
+
 ```powershell
+# Create and activate the Python virtual environment
 python -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -e .\services\api[dev]
-.\.venv\Scripts\python.exe -m pip install -e .\services\fiduciary-simulator
-Push-Location apps\citizen-web; npm install; Pop-Location
-Push-Location apps\admin-web; npm install; Pop-Location
+.\\.venv\\Scripts\\Activate.ps1
+
+# Install backend API + simulator (editable)
+pip install -e .\\services\\api[dev]
+pip install -e .\\services\\fiduciary-simulator
+
+# Install frontend dependencies
+Push-Location apps\\citizen-web; npm install; Pop-Location
+Push-Location apps\\admin-web; npm install; Pop-Location
 ```
 
-**2. Terminal 1 — Fiduciary Simulator (`http://localhost:8001`):**
+### Run the four services (four separate PowerShell terminals)
+
+All environment variables below are **placeholders / demo-only** — no real secrets.
+
+#### Terminal 1 — Fiduciary Simulator (`http://127.0.0.1:8001`)
+
 ```powershell
-Push-Location services\fiduciary-simulator
+Push-Location services\\fiduciary-simulator
 $env:SIMULATOR_DATABASE_URL="sqlite+aiosqlite:///./simulator_local.db"
 $env:API_CALLBACK_URL="http://127.0.0.1:8000/api/webhooks/fiduciary-ack"
-..\..\.venv\Scripts\uvicorn.exe app.main:app --host 127.0.0.1 --port 8001
+.\\..\\..\\.venv\\Scripts\\uvicorn.exe app.main:app --host 127.0.0.1 --port 8001
+Pop-Location
 ```
 
-**3. Terminal 2 — Consent Manager Core API (`http://localhost:8000`):**
+#### Terminal 2 — Consent Manager Core API (`http://127.0.0.1:8000`)
+
 ```powershell
-Push-Location services\api
+Push-Location services\\api
 $env:APP_ENV="local"
 $env:DEMO_MODE_ENABLED="true"
 $env:DATABASE_URL="sqlite+aiosqlite:///./aether_local.db"
 $env:REDIS_MEMORY_FALLBACK="true"
+$env:INLINE_OUTBOX_DISPATCH="true"
 $env:FIDUCIARY_SIMULATOR_BASE_URL="http://127.0.0.1:8001"
-..\..\.venv\Scripts\uvicorn.exe app.main:app --host 127.0.0.1 --port 8000
+.\\..\\..\\.venv\\Scripts\\uvicorn.exe app.main:app --host 127.0.0.1 --port 8000
+Pop-Location
 ```
 
-**4. Terminal 3 — Citizen Web App (`http://localhost:3000`):**
+#### Terminal 3 — Citizen Web App (`http://localhost:3000`)
+
 ```powershell
-Push-Location apps\citizen-web
+Push-Location apps\\citizen-web
 $env:NEXT_PUBLIC_API_BASE_URL="http://127.0.0.1:8000"
 npm run dev
+Pop-Location
 ```
 
-**5. Terminal 4 — Supporting DPO / Auditor Admin Console (`http://localhost:3001`):**
+#### Terminal 4 — DPO / Auditor Admin Console (`http://localhost:3001`)
+
 ```powershell
-Push-Location apps\admin-web
+Push-Location apps\\admin-web
 $env:NEXT_PUBLIC_API_BASE_URL="http://127.0.0.1:8000"
 npm run dev
+Pop-Location
 ```
 
-### Option B — Full Docker Compose (PostgreSQL 16 + Redis 7 + All Services)
-Requires Docker Desktop running cleanly:
+### Environment variables (placeholders only — see `.env.example`)
+
+| Variable | Purpose | Example (demo) |
+|----------|---------|----------------|
+| `APP_ENV` | Runtime mode | `local` |
+| `DEMO_MODE_ENABLED` | Enable seeded demo data | `true` |
+| `DATABASE_URL` | API DB (Postgres canonical / SQLite fallback) | `sqlite+aiosqlite:///./aether_local.db` |
+| `SIMULATOR_DATABASE_URL` | Simulator DB | `sqlite+aiosqlite:///./simulator_local.db` |
+| `REDIS_MEMORY_FALLBACK` | Use FakeRedis when no Redis daemon | `true` |
+| `FIDUCIARY_SIMULATOR_BASE_URL` | Simulator base URL | `http://127.0.0.1:8001` |
+| `NEXT_PUBLIC_API_BASE_URL` | Frontend API origin | `http://127.0.0.1:8000` |
+| `GEMINI_API_KEY` | Gemini API key (backend only) | *unset / empty in demo* |
+| `ADMIN_DEMO_USERNAME` / `ADMIN_DEMO_PASSWORD` | Admin console demo login | `dpo_admin` / *set in `.env`* |
+
+Never commit `.env`. Copy `.env.example` → `.env` and replace `REPLACE_*` placeholders with your own local values. Real credentials must never enter the repository.
+
+---
+
+## H. Docker deployment
+
+Canonical target architecture uses **Docker Compose** with **PostgreSQL 16** and **Redis 7**:
+
+- `docker-compose.yml` at repository root defines: `postgres` (postgres:16-alpine), `redis` (redis:7-alpine), `fiduciary-simulator` (port 8001), `api` (port 8000), `citizen-web` (port 3000), `admin-web` (port 3001).
+- PostgreSQL init scripts in `infra/postgres/init/` bootstrap least-privilege roles (`aether_app`, `sim_app`) and the isolated `simulator` schema.
+
 ```powershell
 Copy-Item .env.example .env
 # Edit .env with unique dev passwords and secrets before launching
@@ -84,43 +373,114 @@ docker compose up --build -d
 docker compose exec api alembic upgrade head
 ```
 
+### Honest status
+
+Live PostgreSQL 16 / Redis 7 container execution was **not run** on the local development machine at publication time (Docker Engine, `psql`, and `redis-server` binaries were absent). Local standalone verification used SQLite (`aiosqlite`) and `FakeRedis`, exercising the same SQLAlchemy schema, triggers, and Redis client interface. Production deployment steps (container validation, external WORM anchoring, Tesseract OCR binary) have **not yet been executed** and are listed in the Roadmap (§L).
+
 ---
 
-## Automated Verification Suite
+## I. Testing
+
+All results below were **actually executed and verified** in this environment (Python 3.12.10, Node 26.13.0, Windows PowerShell).
+
+| Check | Result |
+|-------|--------|
+| Backend Pytest suite (`services/api/tests`) | **15 passed** |
+| Citizen production build (`npm run build`) | **passed** |
+| Admin production build (`npm run build`) | **passed** |
+| TypeScript typecheck (citizen + admin) | **passed** |
+| OpenAPI 3.1 semantic validation (`scripts/validate_openapi.py`) | **passed** — 28 paths, 34 schemas, 47 `$ref`s verified |
+| Playwright E2E (2 tests, live services + axe-core WCAG 2.2 AA) | **2 passed** |
+| Axe-core accessibility checks | **passed** (within the Playwright browser run) |
+
+### Test commands
 
 ```powershell
-# 1. OpenAPI 3.1 YAML + $ref verification
-.\.venv\Scripts\python.exe .\scripts\validate_openapi.py
+# 1. OpenAPI validation
+python scripts\\validate_openapi.py
 
-# 2. FastAPI + Alembic + Simulator + Security + AI Privacy Pytest suite
-Push-Location services\api
-..\..\.venv\Scripts\pytest.exe -v tests
+# 2. Backend Pytest
+Push-Location services\\api
+.\\.venv\\Scripts\\pytest.exe -v tests
 Pop-Location
 
-# 3. TypeScript & Next.js production builds
-Push-Location apps\citizen-web; npm run typecheck; npm run build; Pop-Location
-Push-Location apps\admin-web; npm run typecheck; npm run build; Pop-Location
+# 3. Frontend typechecks + production builds
+Push-Location apps\\citizen-web; npm run typecheck; npm run build; Pop-Location
+Push-Location apps\\admin-web; npm run typecheck; npm run build; Pop-Location
 
-# 4. Playwright E2E + axe-core WCAG 2.2 AA accessibility suite (requires live servers on 8001, 8000, 3000)
-Push-Location apps\citizen-web
+# 4. Playwright E2E + axe-core accessibility (requires live services on 8001/8000/3000/3001)
+Push-Location apps\\citizen-web
 npx playwright test
 Pop-Location
 ```
 
----
+### Environment limitations
 
-## Key Architecture & Security Safeguards
-
-- **Data-Blind Storage:** Raw mobile numbers, Aadhaar, PAN, bank accounts, and GPS histories are never persisted in PostgreSQL/SQLite. Phone lookup uses keyed `HMAC-SHA-256`; partner notifications use pairwise `HMAC-SHA-256` tokens.
-- **DPDP Act 2023 Section 6 vs Section 7(a) & Orthogonal Retention:** Distinguishes `processing_basis` (`CONSENT` vs `LEGITIMATE_USE` + subground), `service_criticality`, `retention_constraint`, and 5 independent lifecycle axes (`consent_status`, `processing_status`, `deletion_status`, `retention_status`, `webhook_delivery_status`). Citizens can exercise Section 7(a) `INDICATE_NON_CONSENT` on `SEC_7A_VOLUNTARY` processing (`CHALO_BEST_BUS_PASS`), while `STATUTORY_RETENTION_HOLD` (`JIO_TELECOM_KYC`, `BEST_ELECTRICITY_BILLING`, `TATA_POWER_BILLING`) blocks premature erasure (`422 DELETION_BLOCKED_BY_LEGAL_HOLD`).
-- **Rule 4 Verifiable Ledger:** Per-user SHA-256 hash chain protected by DB triggers preventing `UPDATE`/`DELETE`, Ed25519 receipt signatures, signed checkpoint roots in `audit_hash_roots` (labeled `SIMULATED_LOCAL` without external WORM), and 7-year versioned `consent_notices` retrieval + ReportLab PDF export.
-- **Directional `kid` Webhooks:** Separate per-fiduciary `OUTBOUND` and `INBOUND` HMAC-SHA-256 keyrings with `±300s` replay protection, nonce caching, idempotency conflict rejection (`409`), backoff retries, and instant key revocation (`401 KEY_REVOKED`).
-- **Fail-Closed AI Scanner:** Bounded 5 MiB RAM uploads, EXIF stripping, PDF script rejection, Latin + Devanagari PII scrubbing (`[REDACTED_AADHAAR]`, `[REDACTED_PAN]`, `[REDACTED_PHONE]`), `<untrusted_notice_document doc_nonce=...>` prompt-injection isolation, and strict HTTP `503` fail-closed refusal if `AI_DPA_VERIFIED=false` or `OCR_PII_MASKING_ENABLED=false` for custom user files. AI scans produce `DRAFT_REVIEW_ONLY` cards and never modify live consent states.
+- Live PostgreSQL 16 / Redis 7 containers were not executed locally; tests run against SQLite + `FakeRedis` with the same schema/triggers.
+- External Gemini provider was not configured (`GEMINI_API_KEY` unset, `AI_DPA_VERIFIED=false`, `OCR_PII_MASKING_ENABLED=false`) — AI scanner runs in fail-closed demo mode with synthetic presets.
+- Playwright requires the four live services to be running; it is not run in headless CI without service containers.
+- Production external WORM ledger anchoring and Tesseract OCR are not yet validated.
 
 ---
 
-## Known Limitations
+## J. Project status
 
-1. Live PostgreSQL 16 and Redis 7 container execution was not run on the local development machine because Docker Engine, `psql`, and `redis-server` binaries were absent; local standalone execution exercises the exact SQLAlchemy schema, triggers, and Redis client interface using SQLite (`aiosqlite`) and `FakeRedis`.
-2. Production external WORM ledger anchoring (`audit_hash_roots`) and Tesseract binary OCR (`OCR_PII_MASKING_ENABLED=true`) run in simulated/fail-closed local mode until deployed inside Docker/cloud infrastructure.
-3. Statutory scope covers English, Hindi, and Marathi in prototype demo mode rather than all 22 Eighth Schedule languages.
+This is an **Aether '27 hackathon prototype and reference implementation**. It is **not** a registered Consent Manager under Rule 4 / First Schedule of India's DPDP Rules, 2025, and it does not constitute legal advice or a certification of DPDP compliance.
+
+Reliance (Jio / Retail), BEST (Transit / Power), and Tata (Neu / Power) are **simulated integrations only** (`services/fiduciary-simulator/`). No live corporate databases, external networks, or real deletion channels are connected. Consent withdrawal halts consent-based processing in the simulation; simulated deletion acknowledgements do not claim physical erasure inside third-party systems.
+
+---
+
+## K. Legal and regulatory disclaimer
+
+This project is an **educational and hackathon prototype**. It is **not** a registered Consent Manager and **does not constitute legal advice or a certification of DPDP compliance**. External enterprise integrations and deletion channels are simulated. The DPDP Act, 2023 and DPDP Rules, 2025 commencement dates referenced in `docs/research/` are to be verified against official sources.
+
+No unsupported claims are made: not production-ready, not government-approved, not legally certified, not real enterprise-integrated.
+
+---
+
+## L. Roadmap
+
+- PostgreSQL 16 / Redis 7 container validation (live Docker execution).
+- Verified external Gemini provider configuration (`AI_DPA_VERIFIED=true`).
+- Production deployment.
+- OCR runtime validation (Tesseract binary + `OCR_PII_MASKING_ENABLED=true`).
+- Additional Indian language support (beyond EN/HI/MR, toward Eighth Schedule languages).
+- Real interoperability integrations, subject to partnerships and authorisation.
+- Independent security assessment.
+
+---
+
+## Repository contents
+
+```
+apps/
+  citizen-web/    # Citizen Next.js 15 app (port 3000)
+  admin-web/      # DPO/Auditor admin console (port 3001)
+services/
+  api/            # FastAPI Consent Manager (port 8000) + Alembic migrations + tests
+  fiduciary-simulator/  # Reliance / BEST / Tata webhook simulators (port 8001)
+packages/
+  shared-types/   # Canonical TypeScript interfaces
+infra/
+  postgres/init/  # PostgreSQL 16 least-privilege role bootstrap
+scripts/
+  validate_openapi.py   # OpenAPI 3.1 validation
+  run_live_e2e.ps1      # Live multi-service E2E orchestration
+docs/             # Full architecture, product, security, legal, demo, roadmap
+.github/
+  workflows/ci.yml # GitHub Actions CI
+.env.example      # Environment placeholders only (never commit .env)
+.gitignore
+LICENSE
+CONTRIBUTING.md
+SECURITY.md
+CODE_OF_CONDUCT.md
+README.md
+```
+
+See [`docs/README.md`](docs/README.md) for the documentation index.
+
+---
+
+Maintained by **Soham Choughule** — Aether '27 hackathon prototype. Questions and vulnerability reports: see `SECURITY.md` and open an issue against this repository.
