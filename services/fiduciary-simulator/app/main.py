@@ -318,8 +318,11 @@ async def receive_consent_webhook(
     )
     await db.commit()
 
-    if not (fault_row and fault_row.skip_async_callback):
-        # Optional async callback notification for multi-process docker deployment
+    skip_cb = bool(fault_row and fault_row.skip_async_callback) or (
+        request.headers.get("x-sync-ack-handled", "").lower() == "true"
+    )
+    if not skip_cb:
+        # Optional async callback notification for multi-process callers expecting webhook push
         asyncio.create_task(
             _send_async_callback(
                 callback_url=settings.api_callback_url,

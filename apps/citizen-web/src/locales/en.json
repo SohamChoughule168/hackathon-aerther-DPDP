@@ -1,0 +1,127 @@
+{
+  "appTitle": "AETHER '27 — Citizen Privacy Control",
+  "appSubtitle": "Unified Privacy Control Prototype for Indian Citizens",
+  "prototypeBanner": "HACKATHON PROTOTYPE (NOT A REGISTERED DPDP CONSENT MANAGER): Reliance, BEST, and Tata shown here are software simulators only — no live corporate databases are connected.",
+  "skipToMain": "Skip to main content",
+  "nav": {
+    "footprint": "My Data Footprint",
+    "company": "Company Details",
+    "scanner": "AI Notice Scanner",
+    "history": "Consent History & Export"
+  },
+  "auth": {
+    "title": "Sign in as a Synthetic Demo Citizen",
+    "subtitle": "Data-blind session: no Aadhaar, PAN, GPS, or raw phone numbers are stored.",
+    "aaravBtn": "Continue as Aarav (Demo · Mumbai)",
+    "priyaBtn": "Continue as Priya (Demo · Pune)",
+    "signOut": "Sign out",
+    "signedInAs": "Signed in:"
+  },
+  "screen1": {
+    "heading": "My Data Footprint",
+    "subheading": "Monitor data permissions across simulated ecosystems, review legal holds, and lower your discretionary exposure.",
+    "exposureTitle": "Illustrative Privacy Exposure Index",
+    "exposureBadge": "Non-Regulatory UX Metric · Lower = Less Exposure",
+    "whyBtn": "Why is my exposure {score}/100?",
+    "whyTitle": "How Your Exposure Index Is Calculated",
+    "whyDesc": "Formula: 4 × Active Optional Consents + 8 × High-Risk Active + 4 × Medium-Risk Active + 5 × Stuck Webhooks, bounded [0..100]. Required service, Sec 7 legitimate-use, and legal-hold obligations add 0 discretionary exposure.",
+    "summary": {
+      "connected": "Connected Simulators",
+      "optionalActive": "Active Optional Consents",
+      "requiredHold": "Required & Legal Hold",
+      "riskFlags": "Active Risk Flags"
+    },
+    "filters": {
+      "companyLabel": "Filter by company:",
+      "allCompanies": "All Companies",
+      "severityLabel": "Filter by risk / hold:",
+      "allSeverities": "All",
+      "showing": "Showing {shown} of {total} simulated companies"
+    },
+    "card": {
+      "simulatorBadge": "Simulator Only",
+      "dpdpScore": "DPDP Posture (Demo):",
+      "optionalActive": "Optional Active",
+      "required": "Required",
+      "legalHold": "Legal Hold",
+      "riskFlags": "Risk Flags",
+      "lastWebhook": "Last Webhook:",
+      "manageBtn": "Manage Permissions"
+    }
+  },
+  "screen2": {
+    "backToFootprint": "Back to My Data Footprint",
+    "flowHeading": "Data Flow Architecture (Simulated)",
+    "toggleGraph": "Interactive Graph",
+    "toggleList": "Accessible List",
+    "purposesHeading": "Declared Processing Purposes",
+    "withdrawBtn": "Withdraw Consent & Stop Processing",
+    "denyBtn": "Deny Consent",
+    "grantBtn": "Grant Consent",
+    "sec7aBtn": "Indicate Non-Consent / Request Cessation (Sec 7(a))",
+    "deleteBtn": "Request Data Deletion",
+    "viewNoticeBtn": "View 7-Yr Notice Version",
+    "txRef": "Simulator TX Ref:",
+    "confirmWithdrawTitle": "Confirm Consent Withdrawal",
+    "confirmWithdrawBody": "This instructs the simulated fiduciary to stop consent-based processing. It does NOT immediately delete records retained under statutory law or banking/telecom regulations.",
+    "confirmSec7aTitle": "Indicate Section 7(a) Non-Consent",
+    "confirmSec7aBody": "Even though this service began under Section 7(a) voluntary legitimate use, you can request cessation at any time. Continuing service pass/ticket features may stop when processing halts.",
+    "reasonLabel": "Optional Reason Code (No free-text PII)",
+    "cancel": "Cancel",
+    "confirmAction": "Confirm Action",
+    "deleteTitle": "Request Erasure of Withdrawn Data",
+    "deleteBody": "Deletion is separate from consent withdrawal. Records under statutory Legal Hold cannot be erased while the hold remains active.",
+    "confirmDelete": "Send Erasure Request",
+    "legalHoldBlocked": "Blocked by Statutory Legal Hold",
+    "pollProgress": "Live Pipeline: Instruction Saved → Signed Webhook Dispatched → Simulator ACK Verified",
+    "states": {
+      "basis": "Legal Ground",
+      "criticality": "Criticality",
+      "consent": "Consent State",
+      "processing": "Processing",
+      "deletion": "Deletion",
+      "retention": "Retention",
+      "webhook": "Webhook ACK"
+    }
+  },
+  "screen3": {
+    "heading": "AI Notice & Screenshot Scanner",
+    "subheading": "Explain complex app notices in plain English, Hindi, or Marathi. AI results are draft screening aids and NEVER alter your live consent settings automatically.",
+    "privacyBanner": "Fail-Closed Privacy Mode: External Gemini calls require paid/ZDR tier verification (`AI_DPA_VERIFIED=true`) and active PII masking. Use synthetic presets freely below; custom uploads fail closed with HTTP 503 if provider privacy gates are unverified.",
+    "preset1Btn": "Load Synthetic Telecom Dark-Pattern Notice",
+    "preset2Btn": "Load Synthetic Bus App Excessive-GPS Notice",
+    "pasteLabel": "Or paste privacy notice text (up to 30,000 chars)",
+    "uploadLabel": "Or upload PNG/JPG/WEBP screenshot or PDF (max 5 MiB RAM-only)",
+    "langLabel": "Output Explanation Language",
+    "analyzeBtn": "Scan Privacy Notice",
+    "analyzing": "Scanning Safely in RAM...",
+    "draftBadge": "DRAFT REVIEW ONLY · Live consents NOT modified",
+    "humanReviewTitle": "Human Review Recommended",
+    "promptInjectionAlert": "Suspicious prompt-injection instruction was detected inside the notice text and isolated safely.",
+    "evidenceTitle": "Direct Notice Evidence Quote",
+    "interpretationTitle": "AI Interpretation",
+    "recommendationTitle": "Recommended Citizen Action",
+    "categoriesHeading": "Extracted Data Categories",
+    "issuesHeading": "Detected Consent Risks"
+  },
+  "screen4": {
+    "heading": "Consent History & Verifiable Export",
+    "subheading": "Chronological Rule 4 consent ledger with SHA-256 hash chain, retrievable 7-year notices, and Ed25519 receipts.",
+    "provesTitle": "What This Export Proves",
+    "doesNotProveTitle": "What This Export Does NOT Prove",
+    "provesBody": "Proves when your instruction was logged, which versioned notice text was shown, the cryptographic SHA-256 link integrity, and the simulated fiduciary HMAC ACK.",
+    "doesNotProveBody": "Does NOT prove real-world corporate deletion or legal registration under DPDP Rule 4; local hash-root anchors are simulated checkpoints.",
+    "verifyChainBtn": "Verify Full Hash Chain & Root Anchor",
+    "exportJsonBtn": "Download Signed JSON",
+    "exportPdfBtn": "Download Audit PDF",
+    "verifyReceiptBtn": "Verify Receipt Integrity",
+    "viewNoticeBtn": "Inspect 7-Yr Notice",
+    "chainStatus": "Chain Continuity:",
+    "anchorStatus": "Root Anchor Proof:"
+  },
+  "common": {
+    "loading": "Loading privacy records...",
+    "close": "Close",
+    "errorPrefix": "Action could not complete:"
+  }
+}

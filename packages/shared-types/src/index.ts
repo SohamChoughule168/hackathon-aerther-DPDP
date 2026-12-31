@@ -244,9 +244,13 @@ export interface NoticeIssue {
 
 export interface NoticeAnalysisResponse {
   analysis_id: string;
+  source_type?: string;
+  provider_mode?: string;
+  model_id?: string;
   output_lang: LanguageCode;
   pii_redacted: boolean;
   redacted_entity_count: number;
+  prompt_injection_flagged: boolean;
   extracted_data_categories: Array<{
     category: string;
     necessity: "MANDATORY_FOR_SERVICE" | "OPTIONAL" | "POTENTIALLY_EXCESSIVE";

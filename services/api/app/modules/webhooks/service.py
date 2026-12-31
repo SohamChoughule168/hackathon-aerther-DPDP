@@ -282,6 +282,7 @@ async def dispatch_single_delivery(
             "X-Webhook-Signature": sig_header,
             "X-Webhook-Id": delivery.nonce,
             "Idempotency-Key": delivery.idempotency_key,
+            "X-Sync-Ack-Handled": "true",
         }
 
         delivery.attempt_count += 1

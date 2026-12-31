@@ -1,0 +1,42 @@
+@import "tailwindcss";
+@import "@xyflow/react/dist/style.css";
+
+:root {
+  --bg-canvas: #f8fafc;
+  --surface: #ffffff;
+  --civic-navy: #0f2942;
+  --civic-blue: #1d4ed8;
+  --border-subtle: #e2e8f0;
+}
+
+body {
+  background-color: var(--bg-canvas);
+  color: #0f172a;
+  font-family: var(--font-latin), var(--font-devanagari), system-ui, -apple-system, sans-serif;
+  line-height: 1.6;
+}
+
+html[lang="hi"] body,
+html[lang="mr"] body {
+  line-height: 1.72;
+}
+
+:focus-visible {
+  outline: 3px solid #1d4ed8;
+  outline-offset: 2px;
+}
+
+section[id],
+div[id] {
+  scroll-margin-top: 7.5rem;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
