@@ -22,6 +22,8 @@ test-results/
 *.sqlite
 *.sqlite3
 *.db
+*.db-*
+*.tsbuildinfo
 
 # OS / IDE
 .DS_Store

@@ -70,6 +70,6 @@ try {
     Get-NetTCPConnection -LocalPort 8000,8001,3000,3001 -State Listen -ErrorAction SilentlyContinue | ForEach-Object {
         Stop-Process -Id $_.OwningProcess -Force -ErrorAction SilentlyContinue
     }
-    if (Test-Path $SimDb) { Remove-Item $SimDb -Force -ErrorAction SilentlyContinue }
-    if (Test-Path $ApiDb) { Remove-Item $ApiDb -Force -ErrorAction SilentlyContinue }
+    Remove-Item "$SimDb*" -Force -ErrorAction SilentlyContinue
+    Remove-Item "$ApiDb*" -Force -ErrorAction SilentlyContinue
 }
