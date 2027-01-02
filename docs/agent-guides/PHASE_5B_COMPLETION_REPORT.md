@@ -51,7 +51,13 @@
 - **Alembic `0004` Migration & Triggers:** `upgrade head` -> `downgrade -1` -> `upgrade head` passed; `audit_events`, `consent_notices`, and `audit_checkpoint_leaves` triggers verified aborting `UPDATE`/`DELETE`.
 - **Backend Pytest (`services/api/tests`):** **`27 passed, 5 skipped, 0 failed`** (`test_external_anchoring.py`: 5 passed including deterministic Merkle, PII guard, mocked GCS WORM upload/readback/equivocation/retention faults, standalone CLI verifier + tamper + key rotation, worker retry exhaustion/DLQ recovery + consent isolation; 5 skipped: live PG16 x2, live Redis 7 x1, opt-in live Gemini x1, opt-in live GCS WORM bucket x1).
 - **Frontend Builds:** `apps/citizen-web` (`tsc --noEmit` + `next build`: `7/7`, `0` errors) and `apps/admin-web` (`tsc --noEmit` + `next build`: `5/5`, `0` errors).
-- **Live 4-Service Playwright Chromium E2E (`scripts/run_live_e2e.ps1`):** **`2 passed (57.6s)`** verifying Screen 1–4, Screen 4 `SIMULATED_LOCAL` status card, Merkle proof modal, PDF export, and Admin Anchor telemetry.
+- **Live 4-Service Playwright Chromium E2E (`scripts/run_live_e2e.ps1`):** **`2 passed (54.3s)`** verifying Screen 1–4, Screen 4 `SIMULATED_LOCAL` status card, Merkle proof modal, PDF export, and Admin Anchor telemetry after the PG16 lock-order deadlock fix.
+- **GitHub Actions Full Infrastructure CI on Code Commit [`a54b644`](https://github.com/SohamChoughule168/hackathon-aerther-DPDP/commit/a54b644) (Phase 5B baseline [`1c88914`](https://github.com/SohamChoughule168/hackathon-aerther-DPDP/commit/1c88914) + deadlock fix `a54b644`):** Run [53294256864](https://github.com/SohamChoughule168/hackathon-aerther-DPDP/actions/runs/53294256864) passed **6/6 jobs (`success`)**:
+  - `backend-fast`: `success` (`27 passed, 5 skipped`, Ruff lint, zero-ORM CLI check, OpenAPI 3.1 validation `paths=37, schemas=40, refs_verified=55`).
+  - `postgres-redis-ocr-integration`: `success` (`6 passed in 4.18s` covering PostgreSQL 16 Alembic migrations, `aether_app`/`sim_app` least-privilege isolation & append-only triggers, `FOR UPDATE SKIP LOCKED` outbox concurrency, Redis 7 replay/fail-closed controls, and live EN/HI/MR Tesseract OCR masking).
+  - `frontend (apps/citizen-web)` & `frontend (apps/admin-web)`: both `success` (TypeScript typecheck + production builds).
+  - `docker-compose-e2e`: `success` (full PG16 + Redis 7 + Migrate + API + Outbox Worker + Simulator + Webs stack, **`2 passed (7.1s)`** Chromium E2E, plus `postgres`/`redis`/`fiduciary-simulator` container restart recovery check).
+  - `gate`: `success`.
 
 ---
 
@@ -59,4 +65,4 @@
 
 - Live Google Cloud Storage WORM read/write checks (`test_optional_live_gcs_worm_config_validation` and `--fetch-external` against a real bucket) remain **implemented and contract-tested via mocks only**, awaiting an operator-provisioned retention-locked GCS bucket (`AETHER_RUN_LIVE_GCS_ANCHOR_TEST=1`).
 - Software Ed25519 manifest signing (`DEV_SOFTWARE_KEY` / `ENV_MANAGED_ED25519`) is clearly disclosed as software-key signing rather than hardware KMS/HSM.
-- Local demo PostgreSQL 16 / Redis 7 / Docker Compose verification is delegated to GitHub Actions CI.
+- Local Docker Engine/PostgreSQL/Redis are validated via GitHub Actions CI run [53294256864](https://github.com/SohamChoughule168/hackathon-aerther-DPDP/actions/runs/53294256864) while local development defaults to SQLite + FakeRedis (`run_live_e2e.ps1`).
