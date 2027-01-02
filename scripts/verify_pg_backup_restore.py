@@ -94,8 +94,16 @@ def verify_backup_restore(*, owner_url: str, scratch_db: str = "aether_restore_v
         _psql_scalar(maint_url, f"CREATE DATABASE {scratch_db};")
 
         try:
-            # Ensure simulator schema exists if referenced by restored DDL objects
-            _psql_scalar(scratch_url, "CREATE SCHEMA IF NOT EXISTS simulator;")
+            # Compatibility guard: newer pg_dump clients (e.g. PG 17 apt client) emit
+            # `SET transaction_timeout = 0;` which fails on PostgreSQL 16 servers.
+            cleaned_lines = [
+                line
+                for line in dump_file.read_text(encoding="utf-8").splitlines(keepends=True)
+                if not line.lstrip().startswith("SET transaction_timeout")
+            ]
+            dump_file.write_text("".join(cleaned_lines), encoding="utf-8")
+
+            # Let pg_dump's own `CREATE SCHEMA simulator;` recreate non-public schemas cleanly
             _run(["psql", scratch_url, "-v", "ON_ERROR_STOP=1", "-f", str(dump_file)])
 
             restored_counts = {
