@@ -7,6 +7,8 @@
   --civic-navy: #0f2942;
   --civic-blue: #1d4ed8;
   --border-subtle: #e2e8f0;
+  --font-latin: "Noto Sans", "Segoe UI", system-ui, -apple-system, sans-serif;
+  --font-devanagari: "Noto Sans Devanagari", "Kohinoor Devanagari", "Nirmala UI", "Mangal", sans-serif;
 }
 
 body {
