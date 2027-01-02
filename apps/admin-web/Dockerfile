@@ -1,7 +1,7 @@
 FROM node:22-alpine AS builder
 WORKDIR /app/apps/admin-web
-COPY apps/admin-web/package.json .
-RUN npm install
+COPY apps/admin-web/package.json apps/admin-web/package-lock.json ./
+RUN npm ci
 COPY apps/admin-web .
 ENV NEXT_TELEMETRY_DISABLED=1
 RUN npm run build

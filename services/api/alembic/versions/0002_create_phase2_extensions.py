@@ -210,7 +210,11 @@ def upgrade() -> None:
               IF EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = 'aether_app') THEN
                 GRANT SELECT, INSERT ON audit_events, consent_notices, consent_receipts, audit_hash_roots TO aether_app;
                 GRANT SELECT, INSERT, UPDATE ON users, fiduciaries, consent_purposes, user_consents, webhook_deliveries, notice_analyses, admin_operators, webhook_key_states TO aether_app;
-                REVOKE UPDATE, DELETE ON audit_events, consent_notices FROM aether_app;
+                REVOKE UPDATE, DELETE, TRUNCATE ON audit_events, consent_notices, consent_receipts, audit_hash_roots FROM aether_app;
+              END IF;
+              IF EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = 'sim_app') THEN
+                REVOKE ALL ON ALL TABLES IN SCHEMA public FROM sim_app;
+                REVOKE ALL ON SCHEMA public FROM sim_app;
               END IF;
             END
             $$;

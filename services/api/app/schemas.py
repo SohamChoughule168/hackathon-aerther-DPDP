@@ -89,6 +89,17 @@ class HealthResponse(BaseModel):
     prototype_disclaimer: str
 
 
+class ReadinessResponse(BaseModel):
+    ready: bool
+    database: str
+    redis: str
+    worker_heartbeat: dict[str, Any] | None = None
+    simulator: str
+    ocr_masking_enabled: bool
+    ai_dpa_verified: bool
+    environment: str
+
+
 class DemoLoginRequest(BaseModel):
     demo_profile: Literal["aarav_demo", "priya_demo"]
     preferred_lang: LanguageCode | None = None

@@ -15,6 +15,7 @@ from html import escape
 from app.core.config import Settings
 from app.core.pii_guard import (
     extract_safe_pdf_text_in_ram,
+    ocr_and_redact_image_in_ram,
     sanitize_image_in_ram,
     scrub_text_pii,
 )
@@ -315,13 +316,21 @@ async def run_notice_analysis(
                             ),
                         },
                     )
+                if not extracted_pdf:
+                    raise HTTPException(
+                        status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                        detail={
+                            "error_code": "SCANNED_PDF_USE_IMAGE_UPLOAD",
+                            "message": "Scanned PDFs without an embedded text layer require PNG/JPG screenshot upload for OCR pixel redaction.",
+                        },
+                    )
                 sanitized_text, counts = scrub_text_pii(extracted_pdf)
                 total_redactions += sum(counts.values())
                 input_hash = sha256_hex(sanitized_text.encode("utf-8"))
             elif mime_lower in ("image/png", "image/jpeg", "image/jpg", "image/webp"):
                 source_type = "IMAGE"
                 # Step 1: validate magic bytes, pixels <= 25MP, strip EXIF in RAM
-                sanitized_img_bytes, sanitized_img_mime = sanitize_image_in_ram(
+                clean_img_bytes, _clean_mime = sanitize_image_in_ram(
                     raw_file_bytes, mime_lower
                 )
                 # Step 2: Fail closed BEFORE external call if OCR PII masking is unavailable!
@@ -336,7 +345,19 @@ async def run_notice_analysis(
                             ),
                         },
                     )
-                sanitized_text = "[EXIF-stripped image cleared RAM privacy check]"
+                (
+                    sanitized_img_bytes,
+                    sanitized_ocr_text,
+                    ocr_counts,
+                    _active_ocr_langs,
+                ) = ocr_and_redact_image_in_ram(clean_img_bytes)
+                sanitized_img_mime = "image/png"
+                total_redactions += sum(ocr_counts.values())
+                sanitized_text = (
+                    sanitized_ocr_text
+                    if sanitized_ocr_text.strip()
+                    else "[OCR completed on EXIF-stripped image with zero readable text]"
+                )
                 input_hash = sha256_hex(sanitized_img_bytes)
             else:
                 raise HTTPException(

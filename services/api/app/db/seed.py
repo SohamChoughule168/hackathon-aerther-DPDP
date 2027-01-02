@@ -5,7 +5,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 
 from argon2 import PasswordHasher
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings
@@ -485,6 +485,8 @@ def _make_notice_text(spec: dict, lang: str) -> str:
 
 async def seed_demo_data(db: AsyncSession, settings: Settings) -> dict[str, int]:
     """Ensure canonical synthetic demo citizens, fiduciaries, 7-yr notices, purposes, audit chain, keys & admins exist."""
+    if db.bind and db.bind.dialect.name == "postgresql":
+        await db.execute(text("SELECT pg_advisory_xact_lock(27042027)"))
     now = datetime.now(timezone.utc)
     ph = PasswordHasher()
 

@@ -12,7 +12,7 @@ import httpx
 from fastapi import Depends, FastAPI, Header, HTTPException, Path, Request, Response, status
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import TenantSlug, get_settings
@@ -112,6 +112,19 @@ async def health():
         "is_simulated": True,
         "is_registered_consent_manager": False,
     }
+
+
+@app.get("/ready")
+async def ready():
+    try:
+        async with SessionLocal() as session:
+            await session.execute(text("SELECT 1"))
+        return {"ready": True, "database": "ok", "service": "fiduciary-simulator"}
+    except Exception:
+        return JSONResponse(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            content={"ready": False, "database": "unreachable", "service": "fiduciary-simulator"},
+        )
 
 
 async def _send_async_callback(

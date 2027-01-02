@@ -225,23 +225,34 @@ class SecurityStore:
         if not self.settings.redis_memory_fallback:
             try:
                 client = aioredis.from_url(
-                    self.settings.redis_url, encoding="utf-8", decode_responses=True
+                    self.settings.redis_url,
+                    encoding="utf-8",
+                    decode_responses=True,
+                    socket_connect_timeout=2.0,
+                    socket_timeout=2.0,
                 )
                 await client.ping()
                 self.client = client
                 self.using_memory_fallback = False
                 return
-            except Exception:
+            except Exception as exc:
                 if self.settings.app_env.lower() not in {"local", "dev", "development", "test"}:
                     raise
+                # Even in local/test mode when REDIS_MEMORY_FALLBACK=false, keep non-fallback flag strict!
+                self.client = client if "client" in locals() else aioredis.from_url(
+                    self.settings.redis_url, encoding="utf-8", decode_responses=True
+                )
+                self.using_memory_fallback = False
+                return
         else:
-            # Try real Redis first if running locally; silently fall back to FakeRedis if absent.
+            # Try real Redis first if running locally; fall back cleanly to FakeRedis if absent.
             try:
                 client = aioredis.from_url(
                     self.settings.redis_url,
                     encoding="utf-8",
                     decode_responses=True,
                     socket_connect_timeout=0.4,
+                    socket_timeout=0.4,
                 )
                 await client.ping()
                 self.client = client
@@ -257,39 +268,76 @@ class SecurityStore:
             await self.client.aclose()
             self.client = None
 
+    def _fail_closed_redis(self, op: str, exc: Exception) -> HTTPException:
+        return HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail={
+                "error_code": "REDIS_SECURITY_BACKEND_UNAVAILABLE",
+                "message": (
+                    f"Redis security backend unavailable during '{op}' ({type(exc).__name__}); "
+                    "failing closed rather than bypassing security controls."
+                ),
+            },
+        )
+
     async def denylist_jti(self, jti: str, ttl_seconds: int) -> None:
         if self.client is None:
             await self.startup()
-        await self.client.setex(f"aether:denylist:jti:{jti}", max(ttl_seconds, 60), "revoked")
+        try:
+            await self.client.setex(f"aether:denylist:jti:{jti}", max(ttl_seconds, 60), "revoked")
+        except Exception as exc:
+            if not self.using_memory_fallback:
+                raise self._fail_closed_redis("denylist_jti", exc) from exc
+            raise
 
     async def is_jti_denylisted(self, jti: str) -> bool:
         if self.client is None:
             await self.startup()
-        return bool(await self.client.exists(f"aether:denylist:jti:{jti}"))
+        try:
+            return bool(await self.client.exists(f"aether:denylist:jti:{jti}"))
+        except Exception as exc:
+            if not self.using_memory_fallback:
+                raise self._fail_closed_redis("is_jti_denylisted", exc) from exc
+            raise
 
     async def claim_replay_nonce(self, namespace: str, nonce: str, ttl_seconds: int = 300) -> bool:
         if self.client is None:
             await self.startup()
         key = f"aether:replay:{namespace}:{nonce}"
-        return bool(await self.client.set(key, "1", ex=ttl_seconds, nx=True))
+        try:
+            return bool(await self.client.set(key, "1", ex=ttl_seconds, nx=True))
+        except Exception as exc:
+            if not self.using_memory_fallback:
+                raise self._fail_closed_redis("claim_replay_nonce", exc) from exc
+            raise
 
     async def check_rate_limit(self, bucket: str, limit_per_min: int) -> bool:
         if self.client is None:
             await self.startup()
         minute_bucket = int(time.time() // 60)
         key = f"aether:rl:{bucket}:{minute_bucket}"
-        count = await self.client.incr(key)
-        if count == 1:
-            await self.client.expire(key, 90)
-        return int(count) <= limit_per_min
+        try:
+            count = await self.client.incr(key)
+            if count == 1:
+                await self.client.expire(key, 90)
+            return int(count) <= limit_per_min
+        except Exception as exc:
+            if not self.using_memory_fallback:
+                raise self._fail_closed_redis("check_rate_limit", exc) from exc
+            raise
 
     async def get_idempotency_record(self, scope: str, key: str) -> dict[str, Any] | None:
         if self.client is None:
             await self.startup()
-        raw = await self.client.get(f"aether:idem:{scope}:{key}")
-        if not raw:
-            return None
-        return json.loads(raw)
+        try:
+            raw = await self.client.get(f"aether:idem:{scope}:{key}")
+            if not raw:
+                return None
+            return json.loads(raw)
+        except Exception as exc:
+            if not self.using_memory_fallback:
+                raise self._fail_closed_redis("get_idempotency_record", exc) from exc
+            raise
 
     async def set_idempotency_record(
         self, scope: str, key: str, body_hash: str, status_code: int, response_body: dict[str, Any], ttl_seconds: int = 86400
@@ -303,13 +351,39 @@ class SecurityStore:
                 "response_body": response_body,
             }
         )
-        await self.client.setex(f"aether:idem:{scope}:{key}", ttl_seconds, payload)
+        try:
+            await self.client.setex(f"aether:idem:{scope}:{key}", ttl_seconds, payload)
+        except Exception as exc:
+            if not self.using_memory_fallback:
+                raise self._fail_closed_redis("set_idempotency_record", exc) from exc
+            raise
+
+    async def set_worker_heartbeat(self, worker_id: str, ttl_seconds: int = 30) -> None:
+        if self.client is None:
+            return
+        try:
+            await self.client.setex(
+                "aether:worker:outbox:heartbeat",
+                ttl_seconds,
+                json.dumps({"worker_id": worker_id, "ts": int(time.time())}),
+            )
+        except Exception:
+            pass
+
+    async def get_worker_heartbeat(self) -> dict[str, Any] | None:
+        if self.client is None:
+            return None
+        try:
+            raw = await self.client.get("aether:worker:outbox:heartbeat")
+            return json.loads(raw) if raw else None
+        except Exception:
+            return None
 
     async def health_ok(self) -> tuple[bool, str]:
         if self.client is None:
             return False, "uninitialized"
         try:
             await self.client.ping()
-            return True, "memory-fallback" if self.using_memory_fallback else "redis"
+            return True, "memory-fallback (dev/test only)" if self.using_memory_fallback else "redis-7"
         except Exception:
-            return False, "error"
+            return False, "unreachable"

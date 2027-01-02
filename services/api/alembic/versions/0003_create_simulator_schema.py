@@ -80,7 +80,9 @@ def upgrade() -> None:
             DO $$
             BEGIN
               IF EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = 'sim_app') THEN
+                GRANT USAGE, CREATE ON SCHEMA simulator TO sim_app;
                 GRANT ALL ON ALL TABLES IN SCHEMA simulator TO sim_app;
+                REVOKE ALL ON ALL TABLES IN SCHEMA public FROM sim_app;
               END IF;
               IF EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = 'aether_app') THEN
                 REVOKE ALL ON SCHEMA simulator FROM aether_app;

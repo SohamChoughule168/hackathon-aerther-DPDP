@@ -240,6 +240,110 @@ async def apply_verified_ack(
     await anchor_user_hash_root(db, settings=settings, user_id=consent.user_id)
 
 
+async def _send_claimed_delivery(
+    db: AsyncSession,
+    *,
+    delivery: WebhookDelivery,
+    fid: Fiduciary,
+    consent: UserConsent,
+    kid: str,
+    secret: str,
+    settings: Settings,
+    http_transport: httpx.AsyncBaseTransport | None = None,
+) -> WebhookDelivery | None:
+    delivery_id = delivery.id
+    payload_bytes = canonical_json_bytes(delivery.request_payload)
+    sig_header, _ts = sign_webhook_body(secret, kid, payload_bytes)
+    headers = {
+        "Content-Type": "application/json",
+        "X-Webhook-Key-Id": kid,
+        "X-Webhook-Signature": sig_header,
+        "X-Webhook-Id": delivery.nonce,
+        "Idempotency-Key": delivery.idempotency_key,
+        "X-Sync-Ack-Handled": "true",
+    }
+
+    target_url = delivery.target_url
+    if target_url.startswith("http://fiduciary-simulator:8001") and (
+        "127.0.0.1" in settings.fiduciary_simulator_base_url
+        or "localhost" in settings.fiduciary_simulator_base_url
+    ):
+        target_url = target_url.replace(
+            "http://fiduciary-simulator:8001",
+            settings.fiduciary_simulator_base_url.rstrip("/"),
+        )
+
+    eff_transport = http_transport or _DEFAULT_HTTP_TRANSPORT
+    client_kwargs: dict[str, Any] = {"timeout": 8.0, "follow_redirects": False}
+    if eff_transport is not None:
+        client_kwargs["transport"] = eff_transport
+
+    try:
+        async with httpx.AsyncClient(**client_kwargs) as client:
+            resp = await client.post(target_url, content=payload_bytes, headers=headers)
+    except Exception as exc:
+        await _record_retry_or_dlq(
+            db,
+            delivery_id=delivery_id,
+            http_status=None,
+            error_code=f"TRANSPORT_{type(exc).__name__}",
+            settings=settings,
+        )
+        return await db.get(WebhookDelivery, delivery_id)
+
+    if resp.status_code == 200:
+        ack_kid = resp.headers.get("x-webhook-key-id") or ""
+        ack_sig = resp.headers.get("x-webhook-signature") or ""
+        try:
+            ts_val, sig_kid, v1_hex = parse_webhook_signature_header(ack_sig)
+            effective_kid = sig_kid or ack_kid
+            in_secret = await resolve_verification_key(
+                db, settings, fid.slug, "INBOUND", effective_kid
+            )
+            expected = hmac.new(
+                in_secret.encode("utf-8"),
+                f"{ts_val}.".encode("utf-8") + resp.content,
+                hashlib.sha256,
+            ).hexdigest()
+            if not hmac.compare_digest(expected, v1_hex):
+                raise ValueError("BAD_INBOUND_ACK_SIGNATURE")
+            ack_obj = FiduciaryAckPayload.model_validate_json(resp.content)
+        except HTTPException as hex_exc:
+            err_code = (
+                hex_exc.detail.get("error_code", "INBOUND_ACK_REJECTED")
+                if isinstance(hex_exc.detail, dict)
+                else "INBOUND_ACK_REJECTED"
+            )
+            await _record_retry_or_dlq(
+                db, delivery_id=delivery_id, http_status=401, error_code=err_code, settings=settings
+            )
+            return await db.get(WebhookDelivery, delivery_id)
+        except Exception:
+            await _record_retry_or_dlq(
+                db,
+                delivery_id=delivery_id,
+                http_status=401,
+                error_code="INVALID_ACK_SIGNATURE",
+                settings=settings,
+            )
+            return await db.get(WebhookDelivery, delivery_id)
+
+        fresh_del = await db.get(WebhookDelivery, delivery_id)
+        if fresh_del:
+            await apply_verified_ack(db, settings=settings, delivery=fresh_del, ack=ack_obj)
+            await db.commit()
+        return fresh_del
+
+    await _record_retry_or_dlq(
+        db,
+        delivery_id=delivery_id,
+        http_status=resp.status_code,
+        error_code=f"HTTP_{resp.status_code}",
+        settings=settings,
+    )
+    return await db.get(WebhookDelivery, delivery_id)
+
+
 async def dispatch_single_delivery(
     session_factory: async_sessionmaker[AsyncSession],
     *,
@@ -247,20 +351,25 @@ async def dispatch_single_delivery(
     settings: Settings,
     http_transport: httpx.AsyncBaseTransport | None = None,
 ) -> WebhookDelivery | None:
-    """Dispatch one WebhookDelivery cleanly, verify sync ACK signature if returned, or schedule retry/DLQ."""
+    """Atomically claim and dispatch one WebhookDelivery, using FOR UPDATE SKIP LOCKED on PostgreSQL."""
     async with session_factory() as db:
-        delivery = await db.get(WebhookDelivery, delivery_id)
-        if not delivery or delivery.status in ("ACKNOWLEDGED", "FAILED_DLQ"):
-            return delivery
+        stmt = select(WebhookDelivery).where(
+            WebhookDelivery.id == delivery_id,
+            WebhookDelivery.status.in_(["PENDING", "RETRYING"]),
+        )
+        if db.bind and db.bind.dialect.name == "postgresql":
+            stmt = stmt.with_for_update(skip_locked=True)
+
+        delivery = (await db.execute(stmt)).scalar_one_or_none()
+        if not delivery:
+            return await db.get(WebhookDelivery, delivery_id)
         fid = await db.get(Fiduciary, delivery.fiduciary_id)
         consent = await db.get(UserConsent, delivery.consent_id)
         if not fid or not consent:
             return delivery
 
-        # Ensure key wasn't emergency-revoked; if OUTBOUND key is revoked, pause delivery cleanly
         try:
             kid, secret = await get_active_signing_key(db, settings, fid.slug, "OUTBOUND")
-            # Also check specifically if pinned kid was revoked
             pinned = (
                 await db.execute(
                     select(WebhookKeyState).where(WebhookKeyState.kid == delivery.key_id)
@@ -274,103 +383,101 @@ async def dispatch_single_delivery(
             await db.commit()
             return delivery
 
-        payload_bytes = canonical_json_bytes(delivery.request_payload)
-        sig_header, _ts = sign_webhook_body(secret, kid, payload_bytes)
-        headers = {
-            "Content-Type": "application/json",
-            "X-Webhook-Key-Id": kid,
-            "X-Webhook-Signature": sig_header,
-            "X-Webhook-Id": delivery.nonce,
-            "Idempotency-Key": delivery.idempotency_key,
-            "X-Sync-Ack-Handled": "true",
-        }
-
         delivery.attempt_count += 1
         delivery.status = "DISPATCHED"
         delivery.key_id = kid
         consent.webhook_delivery_status = "DISPATCHED"
         await db.commit()
 
-        target_url = delivery.target_url
-        if target_url.startswith("http://fiduciary-simulator:8001") and (
-            "127.0.0.1" in settings.fiduciary_simulator_base_url
-            or "localhost" in settings.fiduciary_simulator_base_url
-        ):
-            target_url = target_url.replace(
-                "http://fiduciary-simulator:8001",
-                settings.fiduciary_simulator_base_url.rstrip("/"),
-            )
-
-        eff_transport = http_transport or _DEFAULT_HTTP_TRANSPORT
-        client_kwargs: dict[str, Any] = {"timeout": 8.0, "follow_redirects": False}
-        if eff_transport is not None:
-            client_kwargs["transport"] = eff_transport
-
-        try:
-            async with httpx.AsyncClient(**client_kwargs) as client:
-                resp = await client.post(target_url, content=payload_bytes, headers=headers)
-        except Exception as exc:
-            await _record_retry_or_dlq(
-                db,
-                delivery_id=delivery_id,
-                http_status=None,
-                error_code=f"TRANSPORT_{type(exc).__name__}",
-                settings=settings,
-            )
-            return await db.get(WebhookDelivery, delivery_id)
-
-        if resp.status_code == 200:
-            ack_kid = resp.headers.get("x-webhook-key-id") or ""
-            ack_sig = resp.headers.get("x-webhook-signature") or ""
-            try:
-                ts_val, sig_kid, v1_hex = parse_webhook_signature_header(ack_sig)
-                effective_kid = sig_kid or ack_kid
-                in_secret = await resolve_verification_key(
-                    db, settings, fid.slug, "INBOUND", effective_kid
-                )
-                expected = hmac.new(
-                    in_secret.encode("utf-8"),
-                    f"{ts_val}.".encode("utf-8") + resp.content,
-                    hashlib.sha256,
-                ).hexdigest()
-                if not hmac.compare_digest(expected, v1_hex):
-                    raise ValueError("BAD_INBOUND_ACK_SIGNATURE")
-                ack_obj = FiduciaryAckPayload.model_validate_json(resp.content)
-            except HTTPException as hex_exc:
-                err_code = (
-                    hex_exc.detail.get("error_code", "INBOUND_ACK_REJECTED")
-                    if isinstance(hex_exc.detail, dict)
-                    else "INBOUND_ACK_REJECTED"
-                )
-                await _record_retry_or_dlq(
-                    db, delivery_id=delivery_id, http_status=401, error_code=err_code, settings=settings
-                )
-                return await db.get(WebhookDelivery, delivery_id)
-            except Exception:
-                await _record_retry_or_dlq(
-                    db,
-                    delivery_id=delivery_id,
-                    http_status=401,
-                    error_code="INVALID_ACK_SIGNATURE",
-                    settings=settings,
-                )
-                return await db.get(WebhookDelivery, delivery_id)
-
-            fresh_del = await db.get(WebhookDelivery, delivery_id)
-            if fresh_del:
-                await apply_verified_ack(db, settings=settings, delivery=fresh_del, ack=ack_obj)
-                await db.commit()
-            return fresh_del
-
-        # 5xx / 429 / 409/401 handling
-        await _record_retry_or_dlq(
+        return await _send_claimed_delivery(
             db,
-            delivery_id=delivery_id,
-            http_status=resp.status_code,
-            error_code=f"HTTP_{resp.status_code}",
+            delivery=delivery,
+            fid=fid,
+            consent=consent,
+            kid=kid,
+            secret=secret,
             settings=settings,
+            http_transport=http_transport,
         )
-        return await db.get(WebhookDelivery, delivery_id)
+
+
+async def claim_due_deliveries(
+    session_factory: async_sessionmaker[AsyncSession],
+    *,
+    settings: Settings,
+    batch_size: int = 10,
+) -> list[tuple[str, str, str]]:
+    """Claim due PENDING/RETRYING outbox rows atomically using SELECT ... FOR UPDATE SKIP LOCKED."""
+    claimed_items: list[tuple[str, str, str]] = []
+    async with session_factory() as db:
+        now = utc_now()
+        stmt = (
+            select(WebhookDelivery)
+            .where(
+                WebhookDelivery.status.in_(["PENDING", "RETRYING"]),
+                WebhookDelivery.next_retry_at <= now,
+            )
+            .order_by(WebhookDelivery.next_retry_at.asc())
+            .limit(batch_size)
+        )
+        if db.bind and db.bind.dialect.name == "postgresql":
+            stmt = stmt.with_for_update(skip_locked=True)
+
+        rows = (await db.execute(stmt)).scalars().all()
+        for delivery in rows:
+            fid = await db.get(Fiduciary, delivery.fiduciary_id)
+            consent = await db.get(UserConsent, delivery.consent_id)
+            if not fid or not consent:
+                continue
+            try:
+                kid, secret = await get_active_signing_key(db, settings, fid.slug, "OUTBOUND")
+            except HTTPException:
+                delivery.status = "FAILED_DLQ"
+                delivery.last_error_code = "OUTBOUND_KEY_PAUSED_OR_REVOKED"
+                continue
+            delivery.attempt_count += 1
+            delivery.status = "DISPATCHED"
+            delivery.key_id = kid
+            delivery.updated_at = now
+            consent.webhook_delivery_status = "DISPATCHED"
+            claimed_items.append((delivery.id, kid, secret))
+        await db.commit()
+    return claimed_items
+
+
+async def run_outbox_cycle(
+    session_factory: async_sessionmaker[AsyncSession],
+    *,
+    settings: Settings,
+    batch_size: int = 10,
+    http_transport: httpx.AsyncBaseTransport | None = None,
+) -> int:
+    """Claim due rows with SKIP LOCKED and dispatch outside the row lock."""
+    claimed = await claim_due_deliveries(
+        session_factory, settings=settings, batch_size=batch_size
+    )
+    processed = 0
+    for delivery_id, kid, secret in claimed:
+        async with session_factory() as db:
+            delivery = await db.get(WebhookDelivery, delivery_id)
+            if not delivery:
+                continue
+            fid = await db.get(Fiduciary, delivery.fiduciary_id)
+            consent = await db.get(UserConsent, delivery.consent_id)
+            if not fid or not consent:
+                continue
+            await _send_claimed_delivery(
+                db,
+                delivery=delivery,
+                fid=fid,
+                consent=consent,
+                kid=kid,
+                secret=secret,
+                settings=settings,
+                http_transport=http_transport,
+            )
+            processed += 1
+    return processed
 
 
 async def _record_retry_or_dlq(

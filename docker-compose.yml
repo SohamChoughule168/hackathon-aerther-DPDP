@@ -2,14 +2,16 @@ services:
   postgres:
     image: postgres:16-alpine
     container_name: aether-postgres
+    restart: unless-stopped
+    networks:
+      - aether_net
     environment:
       POSTGRES_DB: aether_dpdp
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: ${POSTGRES_SUPERUSER_PASSWORD:-dev_postgres_owner_pw}
       AETHER_APP_PASSWORD: ${AETHER_APP_DB_PASSWORD:-dev_aether_app_pw}
       SIM_APP_PASSWORD: ${SIM_APP_DB_PASSWORD:-dev_sim_app_pw}
-    ports:
-      - "5432:5432"
+    # Security default: DB port is NOT published to the host. Use docker-compose.dev-ports.yml only if host debugging is required.
     volumes:
       - pg_data:/var/lib/postgresql/data
       - ./infra/postgres/init:/docker-entrypoint-initdb.d:ro
@@ -17,70 +19,133 @@ services:
       test: ["CMD-SHELL", "pg_isready -U postgres -d aether_dpdp"]
       interval: 5s
       timeout: 5s
-      retries: 10
+      retries: 12
+      start_period: 10s
 
   redis:
     image: redis:7-alpine
     container_name: aether-redis
-    command: ["redis-server", "--save", "", "--appendonly", "no"]
-    ports:
-      - "6379:6379"
+    restart: unless-stopped
+    networks:
+      - aether_net
+    command: ["redis-server", "--appendonly", "yes", "--appendfsync", "everysec"]
+    # Security default: Redis port is NOT published to the host. Use docker-compose.dev-ports.yml only if host debugging is required.
+    volumes:
+      - redis_data:/data
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
       timeout: 3s
-      retries: 10
+      retries: 12
+      start_period: 5s
+
+  migrate:
+    build:
+      context: ./services/api
+    container_name: aether-migrate
+    restart: "no"
+    networks:
+      - aether_net
+    env_file:
+      - .env
+    environment:
+      APP_ENV: ${APP_ENV:-staging}
+      DATABASE_OWNER_URL: postgresql+psycopg://postgres:${POSTGRES_SUPERUSER_PASSWORD:-dev_postgres_owner_pw}@postgres:5432/aether_dpdp
+      ALEMBIC_DATABASE_URL: postgresql+psycopg://postgres:${POSTGRES_SUPERUSER_PASSWORD:-dev_postgres_owner_pw}@postgres:5432/aether_dpdp
+    command: ["alembic", "upgrade", "head"]
+    depends_on:
+      postgres:
+        condition: service_healthy
 
   fiduciary-simulator:
     build:
       context: ./services/fiduciary-simulator
     container_name: aether-simulator
+    restart: unless-stopped
+    networks:
+      - aether_net
     env_file:
       - .env
     environment:
+      APP_ENV: ${APP_ENV:-staging}
       SIMULATOR_DATABASE_URL: postgresql+asyncpg://sim_app:${SIM_APP_DB_PASSWORD:-dev_sim_app_pw}@postgres:5432/aether_dpdp
       API_CALLBACK_URL: http://api:8000/api/webhooks/fiduciary-ack
     ports:
       - "8001:8001"
     depends_on:
-      postgres:
-        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
     healthcheck:
-      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/health')\""]
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/ready')\""]
       interval: 10s
       timeout: 5s
-      retries: 5
+      retries: 6
+      start_period: 10s
 
   api:
     build:
       context: ./services/api
     container_name: aether-api
+    restart: unless-stopped
+    networks:
+      - aether_net
     env_file:
       - .env
     environment:
+      APP_ENV: ${APP_ENV:-staging}
       DATABASE_URL: postgresql+asyncpg://aether_app:${AETHER_APP_DB_PASSWORD:-dev_aether_app_pw}@postgres:5432/aether_dpdp
-      DATABASE_OWNER_URL: postgresql+psycopg://postgres:${POSTGRES_SUPERUSER_PASSWORD:-dev_postgres_owner_pw}@postgres:5432/aether_dpdp
       REDIS_URL: redis://redis:6379/0
+      REDIS_MEMORY_FALLBACK: "false"
+      OCR_PII_MASKING_ENABLED: "true"
       FIDUCIARY_SIMULATOR_BASE_URL: http://fiduciary-simulator:8001
     ports:
       - "8000:8000"
     depends_on:
-      postgres:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+      fiduciary-simulator:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/ready')\""]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 12s
+
+  outbox-worker:
+    build:
+      context: ./services/api
+    container_name: aether-outbox-worker
+    restart: unless-stopped
+    networks:
+      - aether_net
+    env_file:
+      - .env
+    environment:
+      APP_ENV: ${APP_ENV:-staging}
+      DATABASE_URL: postgresql+asyncpg://aether_app:${AETHER_APP_DB_PASSWORD:-dev_aether_app_pw}@postgres:5432/aether_dpdp
+      REDIS_URL: redis://redis:6379/0
+      REDIS_MEMORY_FALLBACK: "false"
+      FIDUCIARY_SIMULATOR_BASE_URL: http://fiduciary-simulator:8001
+    command: ["python", "-m", "app.worker"]
+    depends_on:
+      api:
         condition: service_healthy
       redis:
         condition: service_healthy
       fiduciary-simulator:
-        condition: service_started
-    healthcheck:
-      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health')\""]
-      interval: 10s
-      timeout: 5s
-      retries: 5
+        condition: service_healthy
 
   citizen-web:
     build:
-      context: ./apps/citizen-web
+      context: .
+      dockerfile: apps/citizen-web/Dockerfile
     container_name: aether-citizen-web
+    restart: unless-stopped
+    networks:
+      - aether_net
     environment:
       NEXT_PUBLIC_API_BASE_URL: http://localhost:8000
       INTERNAL_API_BASE_URL: http://api:8000
@@ -89,11 +154,21 @@ services:
     depends_on:
       api:
         condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "node -e \"fetch('http://127.0.0.1:3000').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))\""]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
 
   admin-web:
     build:
-      context: ./apps/admin-web
+      context: .
+      dockerfile: apps/admin-web/Dockerfile
     container_name: aether-admin-web
+    restart: unless-stopped
+    networks:
+      - aether_net
     environment:
       NEXT_PUBLIC_API_BASE_URL: http://localhost:8000
       INTERNAL_API_BASE_URL: http://api:8000
@@ -102,6 +177,17 @@ services:
     depends_on:
       api:
         condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "node -e \"fetch('http://127.0.0.1:3001').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))\""]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+
+networks:
+  aether_net:
+    driver: bridge
 
 volumes:
   pg_data:
+  redis_data:

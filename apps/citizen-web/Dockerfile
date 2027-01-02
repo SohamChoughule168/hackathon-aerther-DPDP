@@ -1,9 +1,9 @@
 FROM node:22-alpine AS builder
 WORKDIR /app
-COPY apps/citizen-web/package.json ./apps/citizen-web/
+COPY apps/citizen-web/package.json apps/citizen-web/package-lock.json ./apps/citizen-web/
 COPY packages/shared-types ./packages/shared-types
 WORKDIR /app/apps/citizen-web
-RUN npm install
+RUN npm ci
 COPY apps/citizen-web .
 ENV NEXT_TELEMETRY_DISABLED=1
 RUN npm run build

@@ -5,8 +5,9 @@ import io
 import re
 from typing import Tuple
 
+import pytesseract
 from fastapi import HTTPException, status
-from PIL import Image, ImageOps
+from PIL import Image, ImageDraw, ImageOps
 from pypdf import PdfReader
 
 
@@ -175,5 +176,93 @@ def extract_safe_pdf_text_in_ram(raw_bytes: bytes) -> str:
             detail={
                 "error_code": "CORRUPT_PDF_REJECTED",
                 "message": f"PDF parsing failed safely: {type(exc).__name__}",
+            },
+        ) from exc
+
+
+def ocr_and_redact_image_in_ram(
+    raw_image_bytes: bytes,
+    *,
+    requested_langs: str = "eng+hin+mar",
+) -> tuple[bytes, str, dict[str, int], list[str]]:
+    """Run local Tesseract OCR in RAM, mask PII text + image bounding boxes, fail closed on OCR error."""
+    try:
+        available = set(pytesseract.get_languages(config=""))
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail={
+                "error_code": "AI_PRIVACY_GUARD_UNAVAILABLE",
+                "message": f"Tesseract OCR runtime unavailable ({type(exc).__name__}); failing closed.",
+            },
+        ) from exc
+
+    desired = [lang.strip() for lang in requested_langs.split("+") if lang.strip()]
+    active_langs = [lang for lang in desired if lang in available]
+    if "eng" not in active_langs and "eng" in available:
+        active_langs.insert(0, "eng")
+    if not active_langs:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail={
+                "error_code": "AI_PRIVACY_GUARD_UNAVAILABLE",
+                "message": "No usable Tesseract OCR language traineddata packs installed; failing closed.",
+            },
+        )
+    lang_str = "+".join(active_langs)
+
+    try:
+        with Image.open(io.BytesIO(raw_image_bytes)) as img:
+            work_img = img.convert("RGB")
+            ocr_data = pytesseract.image_to_data(
+                work_img, lang=lang_str, output_type=pytesseract.Output.DICT
+            )
+            words = ocr_data.get("text", [])
+            lefts = ocr_data.get("left", [])
+            tops = ocr_data.get("top", [])
+            widths = ocr_data.get("width", [])
+            heights = ocr_data.get("height", [])
+
+            full_text = " ".join(w.strip() for w in words if isinstance(w, str) and w.strip())
+            scrubbed_text, redaction_counts = scrub_text_pii(full_text)
+
+            # Collect character-span / token matches per word (plus sliding 2-3 token pairs for spaced Aadhaar/phones)
+            tokens: list[tuple[int, str]] = [
+                (i, w.strip())
+                for i, w in enumerate(words)
+                if isinstance(w, str) and w.strip()
+            ]
+            redact_indices: set[int] = set()
+            for idx, tok in tokens:
+                if scrub_text_pii(tok)[1]:
+                    redact_indices.add(idx)
+            for pos in range(len(tokens)):
+                for span in (2, 3, 4):
+                    if pos + span <= len(tokens):
+                        window = " ".join(t[1] for t in tokens[pos : pos + span])
+                        if scrub_text_pii(window)[1]:
+                            for offset in range(span):
+                                redact_indices.add(tokens[pos + offset][0])
+
+            if redact_indices:
+                draw = ImageDraw.Draw(work_img)
+                for idx in redact_indices:
+                    x = max(0, int(lefts[idx]) - 4)
+                    y = max(0, int(tops[idx]) - 4)
+                    w_box = max(1, int(widths[idx]) + 8)
+                    h_box = max(1, int(heights[idx]) + 8)
+                    draw.rectangle([x, y, x + w_box, y + h_box], fill=(0, 0, 0))
+
+            out_buf = io.BytesIO()
+            work_img.save(out_buf, format="PNG")
+            return out_buf.getvalue(), scrubbed_text, redaction_counts, active_langs
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail={
+                "error_code": "AI_PRIVACY_GUARD_UNAVAILABLE",
+                "message": f"OCR PII masking failed safely ({type(exc).__name__}); image refused.",
             },
         ) from exc

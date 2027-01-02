@@ -361,37 +361,41 @@ Never commit `.env`. Copy `.env.example` → `.env` and replace `REPLACE_*` plac
 
 ## H. Docker deployment
 
-Canonical target architecture uses **Docker Compose** with **PostgreSQL 16** and **Redis 7**:
+Canonical containerized deployment runs the full stack on internal bridge network `aether_net`:
 
-- `docker-compose.yml` at repository root defines: `postgres` (postgres:16-alpine), `redis` (redis:7-alpine), `fiduciary-simulator` (port 8001), `api` (port 8000), `citizen-web` (port 3000), `admin-web` (port 3001).
-- PostgreSQL init scripts in `infra/postgres/init/` bootstrap least-privilege roles (`aether_app`, `sim_app`) and the isolated `simulator` schema.
+- `docker-compose.yml` defines `postgres` (`postgres:16-alpine`), `redis` (`redis:7-alpine` with AOF persistence on `redis_data`), one-shot `migrate` (`alembic upgrade head`), `fiduciary-simulator` (`sim_app`), `api` (`aether_app` + English/Hindi/Marathi Tesseract OCR), `outbox-worker` (`python -m app.worker` using `SELECT ... FOR UPDATE SKIP LOCKED`), `citizen-web` (`3000`), and `admin-web` (`3001`).
+- Security defaults: `postgres` (`5432`) and `redis` (`6379`) do **not** publish host ports in `docker-compose.yml`. Use `-f docker-compose.yml -f docker-compose.dev-ports.yml` only if host debugging is required.
+- Role isolation scripts in `infra/postgres/init/01_roles_and_schemas.sh` bind configured passwords from `.env` and isolate `sim_app` (`simulator` schema) from `aether_app` (`public` schema).
 
 ```powershell
-Copy-Item .env.example .env
-# Edit .env with unique dev passwords and secrets before launching
-docker compose up --build -d
-docker compose exec api alembic upgrade head
+# Generate unique local cryptographic keys and DB passwords in `.env` (gitignored)
+.\.venv\Scripts\python.exe .\scripts\generate_dev_env.py
+
+docker compose config --quiet
+docker compose build
+docker compose up -d
 ```
+
+See [docs/operations/INFRASTRUCTURE_AND_RUNBOOK.md](docs/operations/INFRASTRUCTURE_AND_RUNBOOK.md) for restart recovery, readiness diagnostics (`/api/ready`, `/ready`), and troubleshooting.
 
 ### Honest status
 
-Live PostgreSQL 16 / Redis 7 container execution was **not run** on the local development machine at publication time (Docker Engine, `psql`, and `redis-server` binaries were absent). Local standalone verification used SQLite (`aiosqlite`) and `FakeRedis`, exercising the same SQLAlchemy schema, triggers, and Redis client interface. Production deployment steps (container validation, external WORM anchoring, Tesseract OCR binary) have **not yet been executed** and are listed in the Roadmap (§L).
+Docker Desktop, `psql`, `redis-server`, and `tesseract` binaries are **not installed** on the local Windows workstation used during development, so container execution (`docker compose up`), live PostgreSQL 16 `SKIP LOCKED` concurrency, live Redis 7 AOF restart recovery, and live Tesseract OCR binaries were **not executed locally** and remain gated on Docker or GitHub Actions CI (`postgres-redis-ocr-integration` & `docker-compose-e2e` jobs in `.github/workflows/ci.yml`). Local runtime verification uses SQLite (`aiosqlite`) and `FakeRedis` cleanly.
 
 ---
 
 ## I. Testing
 
-All results below were **actually executed and verified** in this environment (Python 3.12.10, Node 26.13.0, Windows PowerShell).
+All checks run on Python 3.12.10, Node 26.13.0, and Windows PowerShell (local checks use SQLite + FakeRedis; PG16, Redis 7, and Tesseract runtime container checks execute inside `.github/workflows/ci.yml` when service containers / `apt` binaries are available):
 
-| Check | Result |
-|-------|--------|
-| Backend Pytest suite (`services/api/tests`) | **15 passed** |
-| Citizen production build (`npm run build`) | **passed** |
-| Admin production build (`npm run build`) | **passed** |
-| TypeScript typecheck (citizen + admin) | **passed** |
-| OpenAPI 3.1 semantic validation (`scripts/validate_openapi.py`) | **passed** — 28 paths, 34 schemas, 47 `$ref`s verified |
-| Playwright E2E (2 tests, live services + axe-core WCAG 2.2 AA) | **2 passed** |
-| Axe-core accessibility checks | **passed** (within the Playwright browser run) |
+| Check | Local Host Result | Notes |
+|-------|-------------------|-------|
+| Backend & security Pytest suite (`services/api/tests`) | **18 passed, 3 skipped, 0 failed** | Passed: OpenAPI, migrations/triggers, vertical slice, Sec 7(a), crypto/DLQ, fail-closed Redis/OCR, `/api/ready` & RBAC; Skipped: live PG16/Redis7/Tesseract binaries |
+| Ruff lint (`services/api` + `services/fiduciary-simulator`) | **passed** | `0` syntax/undefined-name errors |
+| PostgreSQL 16 (`SKIP LOCKED`, role isolation) & live Redis 7 / Tesseract | Explicitly **SKIPPED** on Windows host (`docker`/`psql`/`redis`/`tesseract` absent) | Configured to run automatically in GitHub CI (`postgres-redis-ocr-integration`) & Docker |
+| Citizen & Admin builds (`npm run typecheck`, `npm run build`) | **passed** | `7/7` Citizen routes, `5/5` Admin routes |
+| OpenAPI 3.1 semantic validation (`scripts/validate_openapi.py`) | **passed** | `28` paths, `34` schemas, `47` `$ref`s |
+| Playwright E2E + `@axe-core/playwright` WCAG 2.2 AA | **2 passed** | Live 4-service standalone suite |
 
 ### Test commands
 
@@ -441,13 +445,11 @@ No unsupported claims are made: not production-ready, not government-approved, n
 
 ## L. Roadmap
 
-- PostgreSQL 16 / Redis 7 container validation (live Docker execution).
-- Verified external Gemini provider configuration (`AI_DPA_VERIFIED=true`).
-- Production deployment.
-- OCR runtime validation (Tesseract binary + `OCR_PII_MASKING_ENABLED=true`).
-- Additional Indian language support (beyond EN/HI/MR, toward Eighth Schedule languages).
-- Real interoperability integrations, subject to partnerships and authorisation.
-- Independent security assessment.
+- Execute full `docker compose up --build` + `postgres-redis-ocr-integration` + `docker-compose-e2e` CI pipeline on a Docker-enabled runner/machine.
+- Verified external Gemini provider configuration (`AI_DPA_VERIFIED=true`, `paid_api`/`vertex_zdr`).
+- External WORM anchoring target beyond `local://simulated-checkpoint/aether-27`.
+- Additional Indian language support beyond EN/HI/MR toward all 22 Eighth Schedule languages.
+- Independent security assessment and formal Consent Manager readiness audit prior to any production launch.
 
 ---
 
@@ -463,11 +465,12 @@ services/
 packages/
   shared-types/   # Canonical TypeScript interfaces
 infra/
-  postgres/init/  # PostgreSQL 16 least-privilege role bootstrap
+  postgres/init/  # PostgreSQL 16 least-privilege role bootstrap (`01_roles_and_schemas.sh`)
 scripts/
+  generate_dev_env.py   # Cryptographic local `.env` generator (Ed25519 + secrets)
   validate_openapi.py   # OpenAPI 3.1 validation
   run_live_e2e.ps1      # Live multi-service E2E orchestration
-docs/             # Full architecture, product, security, legal, demo, roadmap
+docs/             # Architecture, product, security, runbooks, & Phase 4 report
 .github/
   workflows/ci.yml # GitHub Actions CI
 .env.example      # Environment placeholders only (never commit .env)

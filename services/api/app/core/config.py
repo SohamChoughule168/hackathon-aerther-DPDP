@@ -130,6 +130,8 @@ class Settings(BaseSettings):
                     )
             if self.citizen_jwt_signing_secret == self.admin_jwt_signing_secret:
                 raise RuntimeError("Citizen and Admin JWT secrets must be distinct.")
+            if self.redis_memory_fallback:
+                raise RuntimeError("REDIS_MEMORY_FALLBACK must be false in production.")
         else:
             if _is_placeholder(self.citizen_jwt_signing_secret):
                 self.citizen_jwt_signing_secret = (
