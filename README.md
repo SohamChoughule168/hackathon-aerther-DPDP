@@ -241,8 +241,15 @@ Idempotency keys on webhook deliveries and audit events; replay nonces with 600s
 ### Append-only audit history & external WORM checkpointing (Phase 5B)
 
 `audit_events`, `consent_notices`, `audit_hash_roots`, and `audit_checkpoint_leaves` are append-only: PostgreSQL/SQLite `BEFORE UPDATE OR DELETE` triggers raise exceptions, and application role `aether_app` has `SELECT, INSERT` only. Every consent transition joins a deterministic domain-separated global Merkle tree (`aether-merkle-v1`, odd nodes promoted without duplication) and queued `audit_anchor_deliveries`.
-- Default offline/CI mode runs `AUDIT_ANCHOR_PROVIDER=local_simulated` (`SIMULATED_LOCAL`, honestly reporting `external_worm_verified=false`).
-- External cloud adapter **`GcsWormAnchorProvider`** supports pre-provisioned retention-locked **Google Cloud Storage** buckets (`Bucket Lock` / `Locked` Object Retention in configurable Indian region `asia-south1`/`asia-south2`) with `if_generation_match=0`, read-back SHA-256 + generation verification, fail-closed PII manifest checks, and async worker backoff/DLQ without affecting consent withdrawals. See [docs/security/AUDIT_ANCHOR_PROVIDER_ASSESSMENT.md](docs/security/AUDIT_ANCHOR_PROVIDER_ASSESSMENT.md), [docs/security/EXTERNAL_AUDIT_ANCHOR_ARCHITECTURE.md](docs/security/EXTERNAL_AUDIT_ANCHOR_ARCHITECTURE.md), [docs/security/AUDIT_ANCHOR_TRUST_MODEL.md](docs/security/AUDIT_ANCHOR_TRUST_MODEL.md), [docs/security/AUDIT_ANCHOR_OPERATIONS_RUNBOOK.md](docs/security/AUDIT_ANCHOR_OPERATIONS_RUNBOOK.md), and [docs/security/AUDIT_ANCHOR_RECOVERY.md](docs/security/AUDIT_ANCHOR_RECOVERY.md).
+- **Default offline/CI mode** runs `AUDIT_ANCHOR_PROVIDER=local_simulated` (`SIMULATED_LOCAL`, honestly reporting `external_worm_verified=false`).
+- **External cloud adapter `GcsWormAnchorProvider`** supports pre-provisioned retention-locked **Google Cloud Storage** buckets (`Bucket Lock` / `Locked` Object Retention in configurable Indian region `asia-south1`/`asia-south2`) with `if_generation_match=0`, read-back SHA-256 + generation verification, fail-closed PII manifest checks, and async worker backoff/DLQ without affecting consent withdrawals. Phase 5B.1 live GCS verification status (pending operator bucket/credentials) and standalone 10-step tamper verification results are recorded in [docs/security/PHASE_5B1_LIVE_VERIFICATION.md](docs/security/PHASE_5B1_LIVE_VERIFICATION.md). See also [docs/security/AUDIT_ANCHOR_PROVIDER_ASSESSMENT.md](docs/security/AUDIT_ANCHOR_PROVIDER_ASSESSMENT.md), [docs/security/EXTERNAL_AUDIT_ANCHOR_ARCHITECTURE.md](docs/security/EXTERNAL_AUDIT_ANCHOR_ARCHITECTURE.md), [docs/security/AUDIT_ANCHOR_TRUST_MODEL.md](docs/security/AUDIT_ANCHOR_TRUST_MODEL.md), [docs/security/AUDIT_ANCHOR_OPERATIONS_RUNBOOK.md](docs/security/AUDIT_ANCHOR_OPERATIONS_RUNBOOK.md), and [docs/security/AUDIT_ANCHOR_RECOVERY.md](docs/security/AUDIT_ANCHOR_RECOVERY.md).
+
+### Integration reliability & operational resilience (Phase 5C)
+
+- **Shared Circuit Breakers & Bulkheads (`services/api/app/core/resilience.py`):** Per-fiduciary `CircuitBreaker` + `asyncio.Semaphore` bulkheads for Reliance/BEST/Tata (`WEBHOOK_CIRCUIT_THRESHOLD=3`), plus separate `CircuitBreaker` isolation for Gemini AI and GCS external anchoring. Outages or `429 Retry-After` throttling on one external dependency never cascade into consent decisions or unrelated fiduciaries.
+- **Crash-Safe At-Least-Once Webhook Outbox:** Worker lease recovery (`reclaim_stale_dispatched_deliveries` after `WEBHOOK_DISPATCH_LEASE_SECONDS=30`) reclaims wedged `DISPATCHED` rows and rotates per-attempt `X-Webhook-Id` nonces while preserving `Idempotency-Key`, enabling idempotent recovery after remote simulator commit without duplicate consent transitions.
+- **Anchor Worker Lease Recovery & Fast-Fail Config:** `reclaim_stale_anchor_deliveries` recovers wedged `EXTERNAL_WORM_CLAIMED` checkpoints; permanent misconfigurations fail fast to `ANCHOR_FAILED` without retry storms while transient outages back off exponentially.
+- **PostgreSQL 16 & Redis 7 Resilience:** Explicit PG pool bounds (`DB_POOL_SIZE=10`, `DB_STATEMENT_TIMEOUT_MS=8000`, `pool_pre_ping=True`), Redis health-checked pooling with strict fail-closed `503` (never silently falling back to `FakeRedis`), deep `/api/ready` degraded reporting, Admin telemetry (`GET /api/admin/system/resilience`), and automated PG16 backup & isolated scratch-DB restore verification ([scripts/verify_pg_backup_restore.py](scripts/verify_pg_backup_restore.py)). See [docs/operations/PHASE_5C_RELIABILITY_ARCHITECTURE.md](docs/operations/PHASE_5C_RELIABILITY_ARCHITECTURE.md), [docs/operations/FAILURE_SCENARIOS.md](docs/operations/FAILURE_SCENARIOS.md), [docs/operations/RECOVERY_AND_DISASTER_RECOVERY.md](docs/operations/RECOVERY_AND_DISASTER_RECOVERY.md), and [docs/operations/PRODUCTION_READINESS_CHECKLIST.md](docs/operations/PRODUCTION_READINESS_CHECKLIST.md).
 
 ### Ed25519 receipts & standalone verification
 
@@ -397,12 +404,12 @@ All checks run on Python 3.12.10, Node 26.13.0, and Windows PowerShell (local ch
 
 | Check | Local Host Result | Notes |
 |-------|-------------------|-------|
-| Backend & security Pytest suite (`services/api/tests`) | **27 passed, 5 skipped, 0 failed** | Passed: Phase 5B Merkle/GCS mocks/CLI verifier/key rotation/DLQ, Phase 5A Gemini SDK mocks/Terms/circuit breaker, OpenAPI, Alembic `0004`, triggers, Sec 7(a), crypto, RBAC; Skipped: live PG16 (2), live Redis 7 (1), opt-in live Gemini (1), opt-in live GCS WORM bucket (1) |
-| Ruff lint (`services/api`, `services/fiduciary-simulator`, `scripts/verify_audit_anchor.py`) | **passed** | `0` syntax/lint errors |
-| PostgreSQL 16 (`SKIP LOCKED`, role isolation) & live Redis 7 / Tesseract | Explicitly **SKIPPED** on Windows host (`docker`/`psql`/`redis`/`tesseract` absent) | Verified green in GitHub CI (`postgres-redis-ocr-integration` & `docker-compose-e2e`) |
-| Citizen & Admin builds (`npm run typecheck`, `npm run build`) | **passed** | `7` Citizen routes (`7/7` build steps), `4` Admin routes (`5/5` build steps) |
-| OpenAPI 3.1 semantic validation (`scripts/validate_openapi.py`) | **passed** | `37` paths, `40` schemas, `55` `$ref`s |
-| Playwright E2E + `@axe-core/playwright` WCAG 2.2 AA | **2 passed** | Live 4-service standalone suite incl. Screen 4 Merkle proof modal & Admin Anchors UI |
+| Backend & security Pytest suite (`services/api/tests`) | **32 passed, 5 skipped, 0 failed** | Passed: Phase 5C circuit breakers/leases/429/Redis/AI outage isolation, Phase 5B Merkle/GCS mocks/CLI verifier/key rotation/DLQ, Phase 5A Gemini SDK mocks/Terms/circuit breaker, OpenAPI, Alembic `0004`, triggers, Sec 7(a), crypto, RBAC; Skipped: live PG16 (2), live Redis 7 (1), opt-in live Gemini (1), opt-in live GCS WORM bucket (1) |
+| Ruff lint (`services/api`, `services/fiduciary-simulator`, `scripts/*.py`) | **passed** | `0` syntax/lint errors |
+| PostgreSQL 16 (`SKIP LOCKED`, `statement_timeout`, backup/restore) & live Redis 7 / Tesseract | Explicitly **SKIPPED** on Windows host (`docker`/`psql`/`redis`/`tesseract` absent) | Verified green in GitHub CI (`postgres-redis-ocr-integration` incl. `verify_pg_backup_restore.py` & `docker-compose-e2e` outage recovery) |
+| Citizen & Admin builds (`npm run typecheck`, `npm run build`) | **passed** | `7` Citizen routes (`7/7` build steps), `4` Admin routes (`5/5` build steps) incl. Admin resilience telemetry |
+| OpenAPI 3.1 semantic validation (`scripts/validate_openapi.py`) | **passed** | `39` paths, `42` schemas, `57` `$ref`s |
+| Playwright E2E + `@axe-core/playwright` WCAG 2.2 AA | **2 passed (44.6s)** | Live 4-service standalone suite incl. Screen 4 Merkle proof modal & Admin Resilience / Anchors UI |
 
 ### Test commands
 
@@ -476,10 +483,11 @@ packages/
 infra/
   postgres/init/  # PostgreSQL 16 least-privilege role bootstrap (`01_roles_and_schemas.sh`)
 scripts/
-  generate_dev_env.py    # Cryptographic local `.env` generator (Ed25519 + secrets)
-  validate_openapi.py    # OpenAPI 3.1 validation
-  verify_audit_anchor.py # Standalone zero-ORM offline/external WORM proof verifier
-  run_live_e2e.ps1       # Live multi-service E2E orchestration
+  generate_dev_env.py       # Cryptographic local `.env` generator (Ed25519 + secrets)
+  validate_openapi.py       # OpenAPI 3.1 validation
+  verify_audit_anchor.py    # Standalone zero-ORM offline/external WORM proof verifier
+  verify_pg_backup_restore.py # Isolated PG16 `pg_dump` -> restore -> trigger & manifest verifier
+  run_live_e2e.ps1          # Live multi-service E2E orchestration
 docs/             # Architecture, product, security, runbooks, & Phase 4 report
 .github/
   workflows/ci.yml # GitHub Actions CI

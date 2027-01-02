@@ -61,9 +61,20 @@ async def run_worker() -> None:
                         processed,
                         anchored,
                     )
-                await sec_store.set_worker_heartbeat(worker_id, ttl_seconds=30)
+                await sec_store.set_worker_heartbeat(
+                    worker_id,
+                    ttl_seconds=45,
+                    anchor_provider=anchor_provider.provider_name,
+                    status_note="healthy",
+                )
             except Exception as exc:
                 logger.error("Worker cycle error: %s", type(exc).__name__)
+                await sec_store.set_worker_heartbeat(
+                    worker_id,
+                    ttl_seconds=45,
+                    anchor_provider=anchor_provider.provider_name,
+                    status_note=f"degraded:{type(exc).__name__}",
+                )
             try:
                 await asyncio.wait_for(stop_event.wait(), timeout=1.0)
             except asyncio.TimeoutError:

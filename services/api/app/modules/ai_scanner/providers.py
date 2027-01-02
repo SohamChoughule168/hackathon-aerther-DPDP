@@ -8,7 +8,7 @@ import re
 import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
-from typing import Any, Callable, Literal
+from typing import Any, Callable
 
 from fastapi import status
 from google import genai
@@ -19,6 +19,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from app.core.config import Settings
 from app.core.logging import configure_logging
 from app.core.pii_guard import scrub_text_pii
+from app.core.resilience import CircuitBreaker, get_telemetry
 from app.modules.ai_scanner.presets import SYNTHETIC_PRESETS
 from app.schemas import (
     AIProviderHealthResponse,
@@ -113,56 +114,6 @@ class ProviderInvocationResult:
     correlation_id: str
     status_note: str
     token_usage: dict[str, int] = field(default_factory=dict)
-
-
-class CircuitBreaker:
-    """Thread/async-safe circuit breaker isolating external AI failures from core DPDP endpoints."""
-
-    def __init__(self, *, threshold: int = 3, cooldown_seconds: float = 60.0) -> None:
-        self.threshold = max(1, threshold)
-        self.cooldown_seconds = max(1.0, cooldown_seconds)
-        self._failure_count = 0
-        self._opened_at: float | None = None
-        self._half_open_probe_active = False
-
-    def current_state(self) -> Literal["CLOSED", "OPEN", "HALF_OPEN"]:
-        if self._opened_at is None:
-            return "CLOSED"
-        if (time.monotonic() - self._opened_at) >= self.cooldown_seconds:
-            return "HALF_OPEN"
-        return "OPEN"
-
-    def allow_request(self) -> bool:
-        state = self.current_state()
-        if state == "CLOSED":
-            return True
-        if state == "HALF_OPEN":
-            if self._half_open_probe_active:
-                return False
-            self._half_open_probe_active = True
-            return True
-        return False
-
-    def record_success(self) -> None:
-        self._failure_count = 0
-        self._opened_at = None
-        self._half_open_probe_active = False
-
-    def record_failure(self) -> None:
-        state = self.current_state()
-        self._half_open_probe_active = False
-        if state == "HALF_OPEN":
-            self._opened_at = time.monotonic()
-            self._failure_count = self.threshold
-            return
-        self._failure_count += 1
-        if self._failure_count >= self.threshold:
-            self._opened_at = time.monotonic()
-
-    def reset(self) -> None:
-        self._failure_count = 0
-        self._opened_at = None
-        self._half_open_probe_active = False
 
 
 def sanitize_ai_output_value(value: Any) -> Any:
@@ -440,6 +391,7 @@ class SyntheticAIProvider(AIProvider):
             "suggested_actions": preset["suggested_actions"],
         }
         latency_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+        get_telemetry().record_ai_result(success=True, latency_ms=latency_ms, correlation_id=correlation_id)
         return ProviderInvocationResult(
             payload=payload,
             provider_id=self.provider_id,
@@ -678,6 +630,9 @@ class GeminiAIProvider(AIProvider):
                     )
                     self.circuit_breaker.record_success()
                     latency_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+                    get_telemetry().record_ai_result(
+                        success=True, latency_ms=latency_ms, correlation_id=correlation_id
+                    )
                     logger.info(
                         "ai_provider_call provider=gemini model=%s status=ok latency_ms=%.2f total_tokens=%d attempt=%d",
                         settings.gemini_model_id,
@@ -708,6 +663,11 @@ class GeminiAIProvider(AIProvider):
                             "AI_PROVIDER_TRANSPORT_ERROR",
                         }:
                             self.circuit_breaker.record_failure()
+                        get_telemetry().record_ai_result(
+                            success=False,
+                            error_code=classified.error_code,
+                            correlation_id=correlation_id,
+                        )
                         logger.warning(
                             "ai_provider_call provider=gemini model=%s status=error code=%s attempt=%d",
                             settings.gemini_model_id,

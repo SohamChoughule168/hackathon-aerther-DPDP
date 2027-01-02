@@ -27,15 +27,31 @@ class DatabaseManager:
     def _build_engine(settings: Settings) -> AsyncEngine:
         connect_args: dict[str, Any] = {}
         exec_opts: dict[str, Any] = {}
+        pool_kwargs: dict[str, Any] = {"pool_pre_ping": True}
         if settings.is_sqlite:
             connect_args = {"check_same_thread": False, "timeout": 30}
             exec_opts = {"schema_translate_map": {"simulator": None}}
+        else:
+            stmt_ms = max(1000, int(settings.db_statement_timeout_ms))
+            connect_args = {
+                "timeout": 5.0,
+                "command_timeout": max(2.0, stmt_ms / 1000.0 + 1.0),
+                "server_settings": {"statement_timeout": str(stmt_ms)},
+            }
+            pool_kwargs.update(
+                {
+                    "pool_size": max(2, int(settings.db_pool_size)),
+                    "max_overflow": max(0, int(settings.db_max_overflow)),
+                    "pool_timeout": max(1.0, float(settings.db_pool_timeout_seconds)),
+                    "pool_recycle": max(60, int(settings.db_pool_recycle_seconds)),
+                }
+            )
         engine = create_async_engine(
             settings.database_url,
             echo=False,
-            pool_pre_ping=True,
             connect_args=connect_args,
             execution_options=exec_opts if exec_opts else None,
+            **pool_kwargs,
         )
         if settings.is_sqlite:
             @event.listens_for(engine.sync_engine, "connect")

@@ -5,6 +5,8 @@ import hashlib
 import hmac
 import json
 import random
+import time
+import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -14,6 +16,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import Settings
+from app.core.resilience import get_telemetry, get_webhook_circuits
 from app.core.security import (
     canonical_json_bytes,
     parse_webhook_signature_header,
@@ -248,6 +251,20 @@ async def _send_claimed_delivery(
     http_transport: httpx.AsyncBaseTransport | None = None,
 ) -> WebhookDelivery | None:
     delivery_id = delivery.id
+    circuits = get_webhook_circuits()
+    circuits.sync_limits(
+        threshold=settings.webhook_circuit_threshold,
+        cooldown_seconds=settings.webhook_circuit_cooldown_seconds,
+        concurrency_limit=settings.webhook_concurrency_per_fiduciary,
+    )
+    breaker = circuits.get_breaker(
+        fid.slug,
+        threshold=settings.webhook_circuit_threshold,
+        cooldown_seconds=settings.webhook_circuit_cooldown_seconds,
+    )
+    semaphore = circuits.get_semaphore(fid.slug, settings.webhook_concurrency_per_fiduciary)
+    telemetry = get_telemetry()
+
     payload_bytes = canonical_json_bytes(delivery.request_payload)
     sig_header, _ts = sign_webhook_body(secret, kid, payload_bytes)
     headers = {
@@ -256,6 +273,7 @@ async def _send_claimed_delivery(
         "X-Webhook-Signature": sig_header,
         "X-Webhook-Id": delivery.nonce,
         "Idempotency-Key": delivery.idempotency_key,
+        "X-Correlation-ID": delivery.correlation_id,
         "X-Sync-Ack-Handled": "true",
     }
 
@@ -270,23 +288,35 @@ async def _send_claimed_delivery(
         )
 
     eff_transport = http_transport or _DEFAULT_HTTP_TRANSPORT
-    client_kwargs: dict[str, Any] = {"timeout": 8.0, "follow_redirects": False}
+    timeout_cfg = httpx.Timeout(
+        connect=max(0.5, float(settings.webhook_connect_timeout_seconds)),
+        read=max(0.5, float(settings.webhook_read_timeout_seconds)),
+        write=5.0,
+        pool=2.0,
+    )
+    client_kwargs: dict[str, Any] = {"timeout": timeout_cfg, "follow_redirects": False}
     if eff_transport is not None:
         client_kwargs["transport"] = eff_transport
 
+    t0 = time.perf_counter()
     try:
-        async with httpx.AsyncClient(**client_kwargs) as client:
-            resp = await client.post(target_url, content=payload_bytes, headers=headers)
+        async with semaphore:
+            async with httpx.AsyncClient(**client_kwargs) as client:
+                resp = await client.post(target_url, content=payload_bytes, headers=headers)
     except Exception as exc:
+        dur_ms = (time.perf_counter() - t0) * 1000.0
+        breaker.record_failure()
         await _record_retry_or_dlq(
             db,
             delivery_id=delivery_id,
             http_status=None,
             error_code=f"TRANSPORT_{type(exc).__name__}",
             settings=settings,
+            latency_ms=dur_ms,
         )
         return await db.get(WebhookDelivery, delivery_id)
 
+    dur_ms = (time.perf_counter() - t0) * 1000.0
     if resp.status_code == 200:
         ack_kid = resp.headers.get("x-webhook-key-id") or ""
         ack_sig = resp.headers.get("x-webhook-signature") or ""
@@ -311,7 +341,12 @@ async def _send_claimed_delivery(
                 else "INBOUND_ACK_REJECTED"
             )
             await _record_retry_or_dlq(
-                db, delivery_id=delivery_id, http_status=401, error_code=err_code, settings=settings
+                db,
+                delivery_id=delivery_id,
+                http_status=401,
+                error_code=err_code,
+                settings=settings,
+                latency_ms=dur_ms,
             )
             return await db.get(WebhookDelivery, delivery_id)
         except Exception:
@@ -321,13 +356,21 @@ async def _send_claimed_delivery(
                 http_status=401,
                 error_code="INVALID_ACK_SIGNATURE",
                 settings=settings,
+                latency_ms=dur_ms,
             )
             return await db.get(WebhookDelivery, delivery_id)
 
+        breaker.record_success()
         fresh_del = await db.get(WebhookDelivery, delivery_id)
         if fresh_del:
             await apply_verified_ack(db, settings=settings, delivery=fresh_del, ack=ack_obj)
             await db.commit()
+            telemetry.record_webhook_result(
+                outcome="ACK",
+                fiduciary_slug=fid.slug,
+                latency_ms=dur_ms,
+                correlation_id=fresh_del.correlation_id,
+            )
             try:
                 await anchor_user_hash_root(db, settings=settings, user_id=consent.user_id)
                 await db.commit()
@@ -336,14 +379,97 @@ async def _send_claimed_delivery(
                 await db.rollback()
         return fresh_del
 
+    if resp.status_code == 429 or resp.status_code >= 500 or resp.status_code == 408:
+        breaker.record_failure()
+    retry_after_s: int | None = None
+    if resp.status_code == 429:
+        ra_raw = resp.headers.get("retry-after", "")
+        if ra_raw.isdigit():
+            retry_after_s = max(1, min(int(ra_raw), 60))
+
     await _record_retry_or_dlq(
         db,
         delivery_id=delivery_id,
         http_status=resp.status_code,
         error_code=f"HTTP_{resp.status_code}",
         settings=settings,
+        latency_ms=dur_ms,
+        retry_after_seconds=retry_after_s,
     )
     return await db.get(WebhookDelivery, delivery_id)
+
+
+async def reclaim_stale_dispatched_deliveries(
+    db: AsyncSession,
+    *,
+    settings: Settings,
+) -> int:
+    """Recover DISPATCHED deliveries whose worker lease expired cleanly without silent drop."""
+    now = utc_now()
+    lease_s = max(5, int(settings.webhook_dispatch_lease_seconds))
+    cutoff = now - timedelta(seconds=lease_s)
+    stmt = select(WebhookDelivery).where(
+        WebhookDelivery.status == "DISPATCHED",
+        WebhookDelivery.updated_at <= cutoff,
+    )
+    if db.bind and db.bind.dialect.name == "postgresql":
+        stmt = stmt.with_for_update(skip_locked=True)
+
+    stale_rows = (await db.execute(stmt)).scalars().all()
+    recovered = 0
+    telemetry = get_telemetry()
+    for row in stale_rows:
+        fid = await db.get(Fiduciary, row.fiduciary_id)
+        consent = await db.get(UserConsent, row.consent_id)
+        slug = fid.slug if fid else "unknown"
+        if row.attempt_count >= row.max_attempts:
+            row.status = "FAILED_DLQ"
+            row.last_error_code = "STALE_LEASE_EXHAUSTED"
+            row.updated_at = now
+            if consent:
+                consent.webhook_delivery_status = "FAILED_DLQ"
+                await append_audit_event(
+                    db,
+                    settings=settings,
+                    user_id=consent.user_id,
+                    fiduciary_id=row.fiduciary_id,
+                    consent_id=consent.id,
+                    correlation_id=row.correlation_id,
+                    actor_type="SYSTEM",
+                    actor_id="outbox-worker",
+                    action="WEBHOOK_FAILED_DLQ",
+                    prior_state={"webhook_delivery_status": "DISPATCHED"},
+                    new_state={
+                        "webhook_delivery_status": "FAILED_DLQ",
+                        "error_code": "STALE_LEASE_EXHAUSTED",
+                        "attempts": row.attempt_count,
+                    },
+                    notice_version_id=consent.notice_version_id,
+                    notice_snapshot_hash=consent.notice_snapshot_hash,
+                    webhook_status="FAILED_DLQ",
+                    fiduciary_slug=slug,
+                )
+            telemetry.record_webhook_result(
+                outcome="DLQ",
+                fiduciary_slug=slug,
+                error_code="STALE_LEASE_EXHAUSTED",
+                correlation_id=row.correlation_id,
+            )
+        else:
+            row.status = "RETRYING"
+            row.last_error_code = "STALE_DISPATCH_LEASE_RECOVERED"
+            row.next_retry_at = now
+            row.updated_at = now
+            if consent:
+                consent.webhook_delivery_status = "RETRYING"
+            telemetry.record_webhook_result(
+                outcome="LEASE_RECOVERED",
+                fiduciary_slug=slug,
+                error_code="STALE_DISPATCH_LEASE_RECOVERED",
+                correlation_id=row.correlation_id,
+            )
+        recovered += 1
+    return recovered
 
 
 async def dispatch_single_delivery(
@@ -387,7 +513,9 @@ async def dispatch_single_delivery(
 
         delivery.attempt_count += 1
         delivery.status = "DISPATCHED"
+        delivery.nonce = str(uuid.uuid4())
         delivery.key_id = kid
+        delivery.updated_at = utc_now()
         consent.webhook_delivery_status = "DISPATCHED"
         await db.commit()
 
@@ -409,9 +537,17 @@ async def claim_due_deliveries(
     settings: Settings,
     batch_size: int = 10,
 ) -> list[tuple[str, str, str]]:
-    """Claim due PENDING/RETRYING outbox rows atomically using SELECT ... FOR UPDATE SKIP LOCKED."""
+    """Recover stale leases, skip OPEN fiduciary circuits cleanly, and claim due outbox rows."""
+    circuits = get_webhook_circuits()
+    circuits.sync_limits(
+        threshold=settings.webhook_circuit_threshold,
+        cooldown_seconds=settings.webhook_circuit_cooldown_seconds,
+        concurrency_limit=settings.webhook_concurrency_per_fiduciary,
+    )
     claimed_items: list[tuple[str, str, str]] = []
     async with session_factory() as db:
+        await reclaim_stale_dispatched_deliveries(db, settings=settings)
+
         now = utc_now()
         stmt = (
             select(WebhookDelivery)
@@ -419,7 +555,7 @@ async def claim_due_deliveries(
                 WebhookDelivery.status.in_(["PENDING", "RETRYING"]),
                 WebhookDelivery.next_retry_at <= now,
             )
-            .order_by(WebhookDelivery.next_retry_at.asc())
+            .order_by(WebhookDelivery.next_retry_at.asc(), WebhookDelivery.created_at.asc())
             .limit(batch_size)
         )
         if db.bind and db.bind.dialect.name == "postgresql":
@@ -431,6 +567,19 @@ async def claim_due_deliveries(
             consent = await db.get(UserConsent, delivery.consent_id)
             if not fid or not consent:
                 continue
+            breaker = circuits.get_breaker(
+                fid.slug,
+                threshold=settings.webhook_circuit_threshold,
+                cooldown_seconds=settings.webhook_circuit_cooldown_seconds,
+            )
+            if not breaker.allow_request():
+                # Defer cleanly without burning attempt_count when fiduciary circuit is OPEN
+                cooldown_wait = max(1.0, breaker.cooldown_remaining_seconds() or 5.0)
+                delivery.status = "RETRYING"
+                delivery.last_error_code = "SIMULATOR_CIRCUIT_OPEN"
+                delivery.next_retry_at = now + timedelta(seconds=cooldown_wait)
+                delivery.updated_at = now
+                continue
             try:
                 kid, secret = await get_active_signing_key(db, settings, fid.slug, "OUTBOUND")
             except HTTPException:
@@ -439,6 +588,7 @@ async def claim_due_deliveries(
                 continue
             delivery.attempt_count += 1
             delivery.status = "DISPATCHED"
+            delivery.nonce = str(uuid.uuid4())
             delivery.key_id = kid
             delivery.updated_at = now
             consent.webhook_delivery_status = "DISPATCHED"
@@ -489,13 +639,17 @@ async def _record_retry_or_dlq(
     http_status: int | None,
     error_code: str,
     settings: Settings,
+    latency_ms: float | None = None,
+    retry_after_seconds: int | None = None,
 ) -> None:
     delivery = await db.get(WebhookDelivery, delivery_id)
     if not delivery or delivery.status == "ACKNOWLEDGED":
         return
     consent = await db.get(UserConsent, delivery.consent_id)
     fid = await db.get(Fiduciary, delivery.fiduciary_id)
+    slug = fid.slug if fid else "unknown"
     now = utc_now()
+    telemetry = get_telemetry()
 
     is_permanent = http_status in (400, 401, 403, 404, 422) or delivery.attempt_count >= delivery.max_attempts
     delivery.last_http_status = http_status
@@ -525,14 +679,31 @@ async def _record_retry_or_dlq(
                 notice_version_id=consent.notice_version_id,
                 notice_snapshot_hash=consent.notice_snapshot_hash,
                 webhook_status="FAILED_DLQ",
-                fiduciary_slug=fid.slug if fid else None,
+                fiduciary_slug=slug,
             )
+        telemetry.record_webhook_result(
+            outcome="DLQ",
+            fiduciary_slug=slug,
+            latency_ms=latency_ms,
+            error_code=error_code,
+            correlation_id=delivery.correlation_id,
+        )
     else:
-        backoff = compute_backoff_seconds(delivery.attempt_count)
+        backoff = max(
+            compute_backoff_seconds(delivery.attempt_count),
+            float(retry_after_seconds or 0),
+        )
         delivery.status = "RETRYING"
         delivery.next_retry_at = now + timedelta(seconds=backoff)
         if consent:
             consent.webhook_delivery_status = "RETRYING"
+        telemetry.record_webhook_result(
+            outcome="RETRY",
+            fiduciary_slug=slug,
+            latency_ms=latency_ms,
+            error_code=error_code,
+            correlation_id=delivery.correlation_id,
+        )
     await db.commit()
 
 

@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import Settings
 from app.core.logging import configure_logging, sanitize_log_text
+from app.core.resilience import get_anchor_circuit, get_telemetry
 from app.core.security import (
     canonical_json_bytes,
     compute_audit_event_hash,
@@ -414,6 +415,49 @@ def compute_anchor_backoff_seconds(attempt_count: int) -> float:
     return round(base * random.uniform(0.75, 1.25), 2)
 
 
+async def reclaim_stale_anchor_deliveries(
+    db: AsyncSession,
+    *,
+    settings: Settings,
+) -> int:
+    """Recover EXTERNAL_WORM_CLAIMED anchor jobs whose worker lease expired safely."""
+    now = utc_now()
+    lease_s = max(10, int(settings.audit_anchor_lease_seconds))
+    cutoff = now - timedelta(seconds=lease_s)
+    stmt = select(AuditAnchorDelivery).where(
+        AuditAnchorDelivery.status == "EXTERNAL_WORM_CLAIMED",
+        AuditAnchorDelivery.updated_at <= cutoff,
+    )
+    if db.bind and db.bind.dialect.name == "postgresql":
+        stmt = stmt.with_for_update(skip_locked=True)
+
+    stale_rows = (await db.execute(stmt)).scalars().all()
+    recovered = 0
+    telemetry = get_telemetry()
+    for row in stale_rows:
+        if row.attempt_count >= row.max_attempts:
+            row.status = "ANCHOR_FAILED"
+            row.last_error_code = "STALE_ANCHOR_LEASE_EXHAUSTED"
+            row.last_error_message = "Anchor worker claim timed out at max_attempts."
+            telemetry.record_anchor_result(
+                outcome="FAILED",
+                checkpoint_seq=row.checkpoint_seq,
+                error_code="STALE_ANCHOR_LEASE_EXHAUSTED",
+            )
+        else:
+            row.status = "EXTERNAL_WORM_PENDING"
+            row.next_retry_at = now
+            row.last_error_code = "STALE_ANCHOR_LEASE_RECOVERED"
+            telemetry.record_anchor_result(
+                outcome="LEASE_RECOVERED",
+                checkpoint_seq=row.checkpoint_seq,
+                error_code="STALE_ANCHOR_LEASE_RECOVERED",
+            )
+        row.updated_at = now
+        recovered += 1
+    return recovered
+
+
 async def process_single_anchor_delivery(
     session_factory: async_sessionmaker[AsyncSession],
     *,
@@ -422,6 +466,11 @@ async def process_single_anchor_delivery(
     provider: AuditAnchorProvider | None = None,
 ) -> AuditAnchorDelivery | None:
     """Claim one pending/failed external anchor delivery via SKIP LOCKED and execute upload + read-back."""
+    anchor_circuit = get_anchor_circuit()
+    anchor_circuit.threshold = max(1, int(settings.audit_anchor_circuit_threshold))
+    anchor_circuit.cooldown_seconds = max(1.0, float(settings.audit_anchor_circuit_cooldown_seconds))
+    telemetry = get_telemetry()
+
     async with session_factory() as db:
         stmt = select(AuditAnchorDelivery).where(
             AuditAnchorDelivery.id == delivery_id,
@@ -481,6 +530,7 @@ async def process_single_anchor_delivery(
             payload_bytes=envelope_bytes,
             manifest=manifest,
         )
+        anchor_circuit.record_success()
         now = utc_now()
         async with session_factory() as db:
             d = await db.get(AuditAnchorDelivery, delivery_id)
@@ -499,9 +549,18 @@ async def process_single_anchor_delivery(
                 d.verified_at = now if sub.status == "EXTERNAL_WORM_VERIFIED" else None
                 d.updated_at = now
                 await db.commit()
+                if sub.status == "EXTERNAL_WORM_VERIFIED":
+                    telemetry.record_anchor_result(
+                        outcome="VERIFIED", checkpoint_seq=d.checkpoint_seq
+                    )
             return d
     except AuditAnchorVerificationError as verr:
         now = utc_now()
+        telemetry.record_anchor_result(
+            outcome="FAILED",
+            checkpoint_seq=int(manifest.get("checkpoint_seq", 0)),
+            error_code=verr.error_code,
+        )
         async with session_factory() as db:
             d = await db.get(AuditAnchorDelivery, delivery_id)
             if d:
@@ -512,8 +571,27 @@ async def process_single_anchor_delivery(
                 d.updated_at = now
                 await db.commit()
             return d
-    except (AuditAnchorConfigurationError, AuditAnchorError, Exception) as exc:
+    except AuditAnchorConfigurationError as cerr:
+        # Permanent misconfiguration/IAM/retention defect: fail fast without retry storms
         now = utc_now()
+        telemetry.record_anchor_result(
+            outcome="FAILED",
+            checkpoint_seq=int(manifest.get("checkpoint_seq", 0)),
+            error_code=cerr.error_code,
+        )
+        async with session_factory() as db:
+            d = await db.get(AuditAnchorDelivery, delivery_id)
+            if d:
+                d.status = "ANCHOR_FAILED"
+                d.last_http_status = cerr.http_status
+                d.last_error_code = cerr.error_code
+                d.last_error_message = sanitize_log_text(cerr.message)[:500]
+                d.updated_at = now
+                await db.commit()
+            return d
+    except (AuditAnchorError, Exception) as exc:
+        now = utc_now()
+        anchor_circuit.record_failure()
         err_code = getattr(exc, "error_code", type(exc).__name__)
         http_code = getattr(exc, "http_status", None)
         msg = sanitize_log_text(str(getattr(exc, "message", str(exc))))[:500]
@@ -530,6 +608,11 @@ async def process_single_anchor_delivery(
                 )
                 d.updated_at = now
                 await db.commit()
+                telemetry.record_anchor_result(
+                    outcome="FAILED" if exhausted else "RETRY",
+                    checkpoint_seq=d.checkpoint_seq,
+                    error_code=err_code,
+                )
             return d
 
 
@@ -540,8 +623,13 @@ async def run_audit_anchor_cycle(
     provider: AuditAnchorProvider | None = None,
     batch_size: int = 5,
 ) -> int:
-    """Seal pending events matching batch_size and process due external WORM deliveries."""
+    """Reclaim stale leases, seal pending events, and process due WORM deliveries honoring circuit breaker."""
+    anchor_circuit = get_anchor_circuit()
+    anchor_circuit.threshold = max(1, int(settings.audit_anchor_circuit_threshold))
+    anchor_circuit.cooldown_seconds = max(1.0, float(settings.audit_anchor_circuit_cooldown_seconds))
+
     async with session_factory() as db:
+        reclaimed = await reclaim_stale_anchor_deliveries(db, settings=settings)
         unanchored_count = len(
             (
                 await db.execute(
@@ -556,6 +644,11 @@ async def run_audit_anchor_cycle(
                 db, settings=settings, provider=provider, max_events=500
             )
             await db.commit()
+        elif reclaimed:
+            await db.commit()
+
+    if not anchor_circuit.allow_request():
+        return 0
 
     now = utc_now()
     async with session_factory() as db:

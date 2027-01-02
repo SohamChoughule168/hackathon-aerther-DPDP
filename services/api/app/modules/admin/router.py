@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import secrets
+import time
 import uuid
 from typing import Annotated, Any
 
@@ -9,7 +10,7 @@ import httpx
 from argon2 import PasswordHasher
 from argon2.exceptions import VerifyMismatchError
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Path, Query, Response, status
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 
 from app.core.deps import (
     AdminPrincipal,
@@ -18,6 +19,8 @@ from app.core.deps import (
     SettingsDep,
     require_admin_roles,
 )
+from app.core.logging import configure_logging
+from app.core.resilience import get_anchor_circuit, get_telemetry, get_webhook_circuits
 from app.core.security import create_admin_jwt
 from app.db.base import utc_now
 from app.db.models import (
@@ -34,6 +37,7 @@ from app.db.seed import seed_demo_data
 from app.db.session import get_db_manager
 from app.modules.ai_scanner.providers import get_ai_registry
 from app.modules.audit.service import (
+    append_audit_event,
     get_anchor_health_summary,
     process_single_anchor_delivery,
     seal_global_merkle_checkpoint,
@@ -46,11 +50,13 @@ from app.schemas import (
     FaultToggleRequest,
     RevokeKeyRequest,
     RotateKeyRequest,
+    SystemResilienceResponse,
     WebhookStatus,
 )
 
 
 router = APIRouter(prefix="/api/admin", tags=["Admin Console (Supporting)"])
+logger = configure_logging()
 _ph = PasswordHasher()
 
 
@@ -224,7 +230,7 @@ async def list_webhook_deliveries(
 async def retry_dlq_delivery(
     delivery_id: str,
     background_tasks: BackgroundTasks,
-    _admin: Annotated[AdminPrincipal, Depends(require_admin_roles("AUDITOR", "ADMIN"))],
+    admin: Annotated[AdminPrincipal, Depends(require_admin_roles("AUDITOR", "ADMIN"))],
     db: DbSessionDep,
     settings: SettingsDep,
 ) -> dict[str, Any]:
@@ -237,14 +243,175 @@ async def retry_dlq_delivery(
     if delivery.status == "ACKNOWLEDGED":
         return {"status": "already_acknowledged", "delivery_id": delivery_id}
 
+    prior_status = delivery.status
     delivery.status = "PENDING"
     delivery.next_retry_at = utc_now()
     delivery.last_error_code = None
+    await append_audit_event(
+        db,
+        settings=settings,
+        user_id=delivery.user_id,
+        fiduciary_id=delivery.fiduciary_id,
+        consent_id=delivery.consent_id,
+        correlation_id=str(uuid.uuid4()),
+        actor_type="ADMIN",
+        actor_id=admin.operator.id,
+        action="ADMIN_WEBHOOK_DLQ_RETRY",
+        prior_state={"webhook_delivery_status": prior_status},
+        new_state={
+            "webhook_delivery_status": "PENDING",
+            "retried_delivery_id": delivery.id,
+            "target_correlation_id": delivery.correlation_id,
+            "operator_role": admin.operator.role,
+        },
+        notice_version_id=None,
+        notice_snapshot_hash=None,
+        webhook_status="PENDING",
+    )
     await db.commit()
+    logger.info(
+        "admin_audit_action action=ADMIN_WEBHOOK_DLQ_RETRY operator_id=%s role=%s delivery_id=%s",
+        admin.operator.id,
+        admin.operator.role,
+        delivery.id,
+    )
 
     if settings.inline_outbox_dispatch:
         background_tasks.add_task(_run_admin_retry_dispatch, delivery.id, settings)
     return {"status": "requeued", "delivery_id": delivery.id, "idempotency_key": delivery.idempotency_key}
+
+
+@router.get("/system/resilience", response_model=SystemResilienceResponse)
+async def get_admin_system_resilience(
+    _admin: Annotated[AdminPrincipal, Depends(require_admin_roles("DPO_VIEWER", "AUDITOR", "ADMIN"))],
+    db: DbSessionDep,
+    settings: SettingsDep,
+    sec_store: SecurityStoreDep,
+) -> SystemResilienceResponse:
+    """Zero-PII operational resilience telemetry across DB, Redis, worker, queues, simulators, and AI."""
+    degraded: list[str] = []
+
+    t_db = time.perf_counter()
+    db_ok = True
+    try:
+        await db.execute(text("SELECT 1"))
+    except Exception:
+        db_ok = False
+        degraded.append("database_unreachable")
+    db_ms = round((time.perf_counter() - t_db) * 1000.0, 2)
+
+    t_rd = time.perf_counter()
+    redis_ok, redis_mode = await sec_store.health_ok()
+    redis_ms = round((time.perf_counter() - t_rd) * 1000.0, 2)
+    if not redis_ok:
+        degraded.append("redis_unreachable")
+
+    heartbeat = await sec_store.get_worker_heartbeat()
+    if heartbeat is None:
+        worker_info = {"present": False, "healthy": False, "status": "no_recent_heartbeat"}
+    else:
+        worker_healthy = bool(heartbeat.get("healthy", True))
+        if not worker_healthy:
+            degraded.append("worker_heartbeat_stale")
+        worker_info = {
+            "present": True,
+            "healthy": worker_healthy,
+            "worker_id": heartbeat.get("worker_id"),
+            "age_seconds": heartbeat.get("age_seconds"),
+            "anchor_provider": heartbeat.get("anchor_provider"),
+            "status": heartbeat.get("status", "healthy"),
+        }
+
+    wh_counts_rows = (
+        await db.execute(
+            select(WebhookDelivery.status, func.count(WebhookDelivery.id)).group_by(
+                WebhookDelivery.status
+            )
+        )
+    ).all()
+    wh_counts = {str(st): int(cnt) for st, cnt in wh_counts_rows}
+    if wh_counts.get("FAILED_DLQ", 0) > 0:
+        degraded.append("webhook_dlq_backlog")
+
+    sim_health_reachable = False
+    try:
+        base_sim = settings.fiduciary_simulator_base_url.rstrip("/").replace("://localhost:", "://127.0.0.1:")
+        sim_url = f"{base_sim}/health"
+        async with httpx.AsyncClient(
+            timeout=httpx.Timeout(connect=0.5, read=1.0, write=0.5, pool=0.5)
+        ) as client:
+            r = await client.get(sim_url)
+            sim_health_reachable = r.status_code == 200
+    except Exception:
+        sim_health_reachable = False
+    if not sim_health_reachable:
+        degraded.append("simulator_unreachable")
+
+    circuit_snap = get_webhook_circuits().snapshot()
+    sim_rows: list[dict[str, Any]] = []
+    fids = (await db.execute(select(Fiduciary).order_by(Fiduciary.slug.asc()))).scalars().all()
+    for f in fids:
+        cinfo = circuit_snap.get(f.slug, {"state": "CLOSED", "failures": 0, "cooldown_remaining_s": 0.0})
+        if cinfo["state"] == "OPEN":
+            degraded.append(f"webhook_circuit_open:{f.slug}")
+        sim_rows.append(
+            {
+                "slug": f.slug,
+                "name": f.name,
+                "is_simulated": f.is_simulated,
+                "reachable": sim_health_reachable,
+                "circuit_state": cinfo["state"],
+                "circuit_failures": cinfo["failures"],
+                "cooldown_remaining_s": cinfo["cooldown_remaining_s"],
+            }
+        )
+
+    anchor_summary = await get_anchor_health_summary(db, settings=settings)
+    anchor_circuit_state = get_anchor_circuit().current_state()
+    if anchor_summary.get("failed_count", 0) > 0:
+        degraded.append("anchor_failed_backlog")
+    if anchor_circuit_state == "OPEN":
+        degraded.append("anchor_circuit_open")
+
+    ai_health = get_ai_registry().get_health(settings)
+    if ai_health.circuit_state == "OPEN":
+        degraded.append("ai_circuit_open")
+
+    return SystemResilienceResponse(
+        checked_at=utc_now(),
+        api_status="ok" if db_ok and redis_ok and not degraded else "degraded",
+        database={
+            "dialect": "sqlite" if settings.is_sqlite else "postgresql",
+            "reachable": db_ok,
+            "latency_ms": db_ms,
+            "statement_timeout_ms": settings.db_statement_timeout_ms if not settings.is_sqlite else None,
+        },
+        redis={
+            "reachable": redis_ok,
+            "mode": redis_mode,
+            "memory_fallback": sec_store.using_memory_fallback,
+            "latency_ms": redis_ms,
+        },
+        worker=worker_info,
+        webhooks={
+            "queue_counts": wh_counts,
+            "pending_total": (
+                wh_counts.get("PENDING", 0)
+                + wh_counts.get("DISPATCHED", 0)
+                + wh_counts.get("RETRYING", 0)
+            ),
+            "dlq_count": wh_counts.get("FAILED_DLQ", 0),
+            "lease_seconds": settings.webhook_dispatch_lease_seconds,
+        },
+        simulators=sim_rows,
+        audit_anchoring={
+            **anchor_summary,
+            "circuit_state": anchor_circuit_state,
+        },
+        ai_provider=ai_health.model_dump(mode="json"),
+        telemetry=get_telemetry().snapshot(),
+        degraded_reasons=degraded,
+    )
 
 
 @router.get("/audit/events")
@@ -386,7 +553,7 @@ async def seal_pending_audit_checkpoint(
 async def retry_audit_anchor_delivery(
     delivery_id: str,
     background_tasks: BackgroundTasks,
-    _admin: Annotated[AdminPrincipal, Depends(require_admin_roles("AUDITOR", "ADMIN"))],
+    admin: Annotated[AdminPrincipal, Depends(require_admin_roles("AUDITOR", "ADMIN"))],
     db: DbSessionDep,
     settings: SettingsDep,
 ) -> dict[str, Any]:
@@ -401,13 +568,20 @@ async def retry_audit_anchor_delivery(
         )
     if delivery.status == "EXTERNAL_WORM_VERIFIED":
         return {"status": "already_verified", "delivery_id": delivery_id}
+    if delivery.provider_name == "local_simulated":
+        return {"status": "simulated_local", "delivery_id": delivery_id}
 
-    if delivery.provider_name != "local_simulated":
-        delivery.status = "EXTERNAL_WORM_PENDING"
-        delivery.next_retry_at = utc_now()
-        delivery.last_error_code = None
-        delivery.last_error_message = None
-        await db.commit()
+    delivery.status = "EXTERNAL_WORM_PENDING"
+    delivery.next_retry_at = utc_now()
+    delivery.last_error_code = None
+    delivery.last_error_message = None
+    await db.commit()
+    logger.info(
+        "admin_audit_action action=ADMIN_ANCHOR_RETRY operator_id=%s role=%s delivery_id=%s",
+        admin.operator.id,
+        admin.operator.role,
+        delivery.id,
+    )
 
     if settings.inline_outbox_dispatch:
         background_tasks.add_task(_run_admin_anchor_dispatch, delivery.id, settings)
@@ -431,9 +605,18 @@ async def toggle_simulator_faults(
             detail={"error_code": "FAULTS_DISABLED", "message": "Simulator fault injection requires DEMO_MODE_ENABLED=true."},
         )
     target = f"{settings.fiduciary_simulator_base_url.rstrip('/')}/mock/{company}/faults"
-    async with httpx.AsyncClient(timeout=5.0) as client:
-        resp = await client.patch(target, json=payload.model_dump(exclude_none=True))
-    return resp.json()
+    try:
+        async with httpx.AsyncClient(timeout=5.0) as client:
+            resp = await client.patch(target, json=payload.model_dump(exclude_none=True))
+        return resp.json()
+    except httpx.RequestError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail={
+                "error_code": "SIMULATOR_UNREACHABLE",
+                "message": f"Fiduciary simulator unavailable ({type(exc).__name__}).",
+            },
+        ) from exc
 
 
 @router.post("/webhooks/keys/rotate")

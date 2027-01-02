@@ -92,6 +92,60 @@ interface AnchorData {
   }>;
 }
 
+interface ResilienceData {
+  api_status: "ok" | "degraded";
+  checked_at: string;
+  degraded_reasons: string[];
+  database: { dialect: string; reachable: boolean; latency_ms: number };
+  redis: { reachable: boolean; mode: string; memory_fallback: boolean; latency_ms: number };
+  worker: {
+    present: boolean;
+    healthy: boolean;
+    worker_id?: string | null;
+    age_seconds?: number | null;
+    status?: string;
+  };
+  webhooks: {
+    pending_total: number;
+    dlq_count: number;
+    lease_seconds: number;
+  };
+  simulators: Array<{
+    slug: string;
+    name: string;
+    reachable: boolean;
+    circuit_state: string;
+    circuit_failures: number;
+  }>;
+  audit_anchoring: {
+    provider_name: string;
+    circuit_state?: string;
+    pending_count: number;
+    failed_count: number;
+  };
+  ai_provider: {
+    status: string;
+    circuit_state: string;
+    active_provider: string;
+  };
+  telemetry: {
+    api_errors_total: number;
+    webhook_deliveries_succeeded: number;
+    webhook_deliveries_retried: number;
+    webhook_deliveries_dlq: number;
+    webhook_lease_recoveries: number;
+    anchor_failures: number;
+    ai_failures: number;
+    recent_failures: Array<{
+      timestamp: string;
+      subsystem: string;
+      target: string;
+      error_code: string;
+      message: string;
+    }>;
+  };
+}
+
 export default function AdminConsolePage() {
   const [session, setSession] = React.useState<AdminSession | null>(null);
   const [username, setUsername] = React.useState("dpo_admin");
@@ -100,6 +154,7 @@ export default function AdminConsolePage() {
   const [notice, setNotice] = React.useState<string | null>(null);
 
   const [health, setHealth] = React.useState<HealthData | null>(null);
+  const [resilience, setResilience] = React.useState<ResilienceData | null>(null);
   const [deliveries, setDeliveries] = React.useState<DeliveryItem[]>([]);
   const [auditRows, setAuditRows] = React.useState<AuditRow[]>([]);
   const [anchorData, setAnchorData] = React.useState<AnchorData | null>(null);
@@ -131,16 +186,18 @@ export default function AdminConsolePage() {
   const refreshAll = React.useCallback(async () => {
     setError(null);
     try {
-      const [h, d, a, anc] = await Promise.all([
+      const [h, d, a, anc, res] = await Promise.all([
         adminFetch<HealthData>("/api/admin/fiduciaries/health"),
         adminFetch<{ items: DeliveryItem[] }>("/api/admin/webhooks/deliveries"),
         adminFetch<{ items: AuditRow[] }>("/api/admin/audit/events"),
         adminFetch<AnchorData>("/api/admin/audit/anchors"),
+        adminFetch<ResilienceData>("/api/admin/system/resilience").catch(() => null),
       ]);
       setHealth(h);
       setDeliveries(d.items);
       setAuditRows(a.items);
       setAnchorData(anc);
+      setResilience(res);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Failed to load admin telemetry");
     }
@@ -339,6 +396,67 @@ export default function AdminConsolePage() {
         <div role="alert" className="rounded-xl border border-red-300 bg-red-50 p-3 text-xs font-semibold text-red-900">
           {error}
         </div>
+      ) : null}
+
+      {/* Phase 5C System Resilience & Dependency Health (Zero PII) */}
+      {resilience ? (
+        <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-sm font-bold text-[#0F2942]">System Resilience & Dependency Health</h2>
+            <span
+              className={`rounded-full px-2.5 py-0.5 text-[11px] font-bold ${
+                resilience.api_status === "ok"
+                  ? "bg-emerald-100 text-emerald-950"
+                  : "bg-amber-100 text-amber-950"
+              }`}
+            >
+              {resilience.api_status.toUpperCase()}
+            </span>
+          </div>
+          <div className="mt-3 grid grid-cols-2 gap-3 text-xs md:grid-cols-5">
+            <div className="rounded-lg bg-slate-50 p-2.5">
+              <div className="font-semibold text-slate-700">Database</div>
+              <div className="mt-0.5 font-bold text-[#0F2942]">
+                {resilience.database.dialect} ({resilience.database.reachable ? `${resilience.database.latency_ms}ms` : "DOWN"})
+              </div>
+            </div>
+            <div className="rounded-lg bg-slate-50 p-2.5">
+              <div className="font-semibold text-slate-700">Redis Security</div>
+              <div className="mt-0.5 font-bold text-[#0F2942]">
+                {resilience.redis.reachable ? `${resilience.redis.mode} (${resilience.redis.latency_ms}ms)` : "DOWN"}
+              </div>
+            </div>
+            <div className="rounded-lg bg-slate-50 p-2.5">
+              <div className="font-semibold text-slate-700">Outbox Worker</div>
+              <div className="mt-0.5 font-bold text-[#0F2942]">
+                {resilience.worker.present
+                  ? `${resilience.worker.status || "active"} (${resilience.worker.age_seconds ?? 0}s ago)`
+                  : "inline / idle"}
+              </div>
+            </div>
+            <div className="rounded-lg bg-slate-50 p-2.5">
+              <div className="font-semibold text-slate-700">Webhook Queue / DLQ</div>
+              <div className="mt-0.5 font-bold text-[#0F2942]">
+                Pending: {resilience.webhooks.pending_total} · DLQ: {resilience.webhooks.dlq_count}
+              </div>
+            </div>
+            <div className="rounded-lg bg-slate-50 p-2.5">
+              <div className="font-semibold text-slate-700">AI / Anchor Circuits</div>
+              <div className="mt-0.5 font-bold text-[#0F2942]">
+                AI: {resilience.ai_provider.circuit_state} · Anchor: {resilience.audit_anchoring.circuit_state || "CLOSED"}
+              </div>
+            </div>
+          </div>
+          {resilience.telemetry.recent_failures.length > 0 ? (
+            <div className="mt-3 rounded-lg border border-amber-200 bg-amber-50 p-2.5 text-[11px] text-amber-950">
+              <strong>Recent Redacted Integration Failures:</strong>{" "}
+              {resilience.telemetry.recent_failures
+                .slice(0, 3)
+                .map((f) => `[${f.subsystem}:${f.target}] ${f.error_code}`)
+                .join(" · ")}
+            </div>
+          ) : null}
+        </section>
       ) : null}
 
       {/* Simulator Health + Keys + Fault Injection */}

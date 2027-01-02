@@ -86,18 +86,40 @@ class HealthResponse(BaseModel):
     database: str
     redis: str
     simulator_mode: Literal["SIMULATED_ONLY"] = "SIMULATED_ONLY"
+    degraded_reasons: list[str] = Field(default_factory=list)
     prototype_disclaimer: str
 
 
 class ReadinessResponse(BaseModel):
     ready: bool
+    status: Literal["ready", "degraded", "not_ready"] = "ready"
     database: str
     redis: str
     worker_heartbeat: dict[str, Any] | None = None
     simulator: str
     ocr_masking_enabled: bool
     ai_dpa_verified: bool
+    ai_circuit_state: Literal["CLOSED", "OPEN", "HALF_OPEN"] = "CLOSED"
+    webhook_dlq_count: int = 0
+    anchor_pending_count: int = 0
+    anchor_failed_count: int = 0
+    degraded_reasons: list[str] = Field(default_factory=list)
     environment: str
+
+
+class SystemResilienceResponse(BaseModel):
+    is_simulated_environment: Literal[True] = True
+    checked_at: datetime
+    api_status: Literal["ok", "degraded"]
+    database: dict[str, Any]
+    redis: dict[str, Any]
+    worker: dict[str, Any]
+    webhooks: dict[str, Any]
+    simulators: list[dict[str, Any]]
+    audit_anchoring: dict[str, Any]
+    ai_provider: dict[str, Any]
+    telemetry: dict[str, Any]
+    degraded_reasons: list[str] = Field(default_factory=list)
 
 
 class DemoLoginRequest(BaseModel):
@@ -634,6 +656,8 @@ class AdminSession(BaseModel):
 
 class FaultToggleRequest(BaseModel):
     force_503: bool | None = None
+    force_429: bool | None = None
+    retry_after_seconds: int | None = Field(default=None, ge=1, le=60)
     artificial_delay_ms: int | None = Field(default=None, ge=0, le=15000)
     force_bad_ack_sig: bool | None = None
 

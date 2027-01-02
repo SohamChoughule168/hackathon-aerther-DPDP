@@ -219,39 +219,36 @@ class SecurityStore:
         self.client: Any = None
         self.using_memory_fallback = False
 
+    def _new_redis_client(self, *, connect_timeout: float = 2.0) -> Any:
+        return aioredis.from_url(
+            self.settings.redis_url,
+            encoding="utf-8",
+            decode_responses=True,
+            socket_connect_timeout=connect_timeout,
+            socket_timeout=2.0,
+            health_check_interval=15,
+            retry_on_timeout=True,
+            max_connections=32,
+        )
+
     async def startup(self) -> None:
         if not self.settings.redis_memory_fallback:
+            client = self._new_redis_client(connect_timeout=2.0)
             try:
-                client = aioredis.from_url(
-                    self.settings.redis_url,
-                    encoding="utf-8",
-                    decode_responses=True,
-                    socket_connect_timeout=2.0,
-                    socket_timeout=2.0,
-                )
                 await client.ping()
                 self.client = client
                 self.using_memory_fallback = False
                 return
             except Exception:
-                if self.settings.app_env.lower() not in {"local", "dev", "development", "test"}:
-                    raise
-                # Even in local/test mode when REDIS_MEMORY_FALLBACK=false, keep non-fallback flag strict!
-                self.client = client if "client" in locals() else aioredis.from_url(
-                    self.settings.redis_url, encoding="utf-8", decode_responses=True
-                )
+                # Never switch silently to FakeRedis when redis_memory_fallback=false;
+                # keep pool client attached so transient Redis restarts recover automatically.
+                self.client = client
                 self.using_memory_fallback = False
                 return
         else:
             # Try real Redis first if running locally; fall back cleanly to FakeRedis if absent.
             try:
-                client = aioredis.from_url(
-                    self.settings.redis_url,
-                    encoding="utf-8",
-                    decode_responses=True,
-                    socket_connect_timeout=0.4,
-                    socket_timeout=0.4,
-                )
+                client = self._new_redis_client(connect_timeout=0.4)
                 await client.ping()
                 self.client = client
                 self.using_memory_fallback = False
@@ -356,14 +353,28 @@ class SecurityStore:
                 raise self._fail_closed_redis("set_idempotency_record", exc) from exc
             raise
 
-    async def set_worker_heartbeat(self, worker_id: str, ttl_seconds: int = 30) -> None:
+    async def set_worker_heartbeat(
+        self,
+        worker_id: str,
+        ttl_seconds: int = 45,
+        *,
+        anchor_provider: str | None = None,
+        status_note: str = "healthy",
+    ) -> None:
         if self.client is None:
             return
         try:
             await self.client.setex(
                 "aether:worker:outbox:heartbeat",
                 ttl_seconds,
-                json.dumps({"worker_id": worker_id, "ts": int(time.time())}),
+                json.dumps(
+                    {
+                        "worker_id": worker_id,
+                        "ts": int(time.time()),
+                        "anchor_provider": anchor_provider,
+                        "status": status_note,
+                    }
+                ),
             )
         except Exception:
             pass
@@ -373,11 +384,21 @@ class SecurityStore:
             return None
         try:
             raw = await self.client.get("aether:worker:outbox:heartbeat")
-            return json.loads(raw) if raw else None
+            if not raw:
+                return None
+            data = json.loads(raw)
+            if isinstance(data, dict) and "ts" in data:
+                age = max(0, int(time.time()) - int(data["ts"]))
+                data["age_seconds"] = age
+                data["healthy"] = age <= 30
+            return data
         except Exception:
             return None
 
     async def health_ok(self) -> tuple[bool, str]:
+        if self.client is None and not self.settings.redis_memory_fallback:
+            self.client = self._new_redis_client(connect_timeout=1.5)
+            self.using_memory_fallback = False
         if self.client is None:
             return False, "uninitialized"
         try:

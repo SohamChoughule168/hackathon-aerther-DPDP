@@ -40,7 +40,7 @@ jobs:
 
       - name: Run Ruff lint
         run: |
-          ruff check app tests ../../scripts/verify_audit_anchor.py
+          ruff check app tests ../fiduciary-simulator/app ../../scripts/verify_audit_anchor.py ../../scripts/verify_pg_backup_restore.py
 
       - name: Run SQLite/FakeRedis Pytest suite + Phase 5A/5B security guards (cloud integration remains opt-in)
         env:
@@ -53,9 +53,11 @@ jobs:
           AUDIT_ANCHOR_PROVIDER: local_simulated
         run: pytest -v tests
 
-      - name: Verify standalone CLI verifier runs with zero web ORM dependencies
+      - name: Verify standalone CLI tools have valid imports/flags
         working-directory: .
-        run: python scripts/verify_audit_anchor.py --help >/dev/null
+        run: |
+          python scripts/verify_audit_anchor.py --help >/dev/null
+          python scripts/verify_pg_backup_restore.py --help >/dev/null
 
       - name: Validate OpenAPI 3.1 spec
         working-directory: .
@@ -142,6 +144,7 @@ jobs:
         run: |
           ALEMBIC_DATABASE_URL="$POSTGRES_INTEGRATION_URL" alembic upgrade head
           pytest -v tests/test_postgres_and_outbox_integration.py tests/test_redis_and_ocr_runtime.py
+          python ../../scripts/verify_pg_backup_restore.py --owner-url "$POSTGRES_INTEGRATION_URL"
 
   # ----------------------------------------------------------------
   # 3. Frontend Typechecks & Production Builds
@@ -224,9 +227,70 @@ jobs:
           ADMIN_DEMO_PASSWORD="$ADMIN_PW" \
           npx playwright test --reporter=list
 
+      - name: Phase 5C Failure Injection — Simulator outage during consent withdrawal & auto-recovery
+        run: |
+          python - << 'PY'
+          import http.cookiejar, json, subprocess, time, urllib.request
+
+          cj = http.cookiejar.CookieJar()
+          opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(cj))
+
+          def req(method, path, body=None, headers=None):
+              hdrs = dict(headers or {})
+              data = None
+              if body is not None:
+                  data = json.dumps(body).encode("utf-8")
+                  hdrs.setdefault("Content-Type", "application/json")
+              r = urllib.request.Request(f"http://127.0.0.1:8000{path}", data=data, headers=hdrs, method=method)
+              with opener.open(r, timeout=10) as resp:
+                  return resp.status, json.loads(resp.read().decode("utf-8"))
+
+          st, sess = req("POST", "/api/auth/demo-login", {"demo_profile": "aarav_demo", "preferred_lang": "en"})
+          assert st == 200
+          csrf = sess["csrf_token"]
+          _, tata = req("GET", "/api/fiduciaries/tata/consents?lang=en")
+          target = next(p for p in tata["purposes"] if p["processing_basis"] == "CONSENT" and p["consent_status"] == "GRANTED")
+
+          subprocess.run(["docker", "compose", "stop", "fiduciary-simulator"], check=True)
+          st_ready, ready_deg = req("GET", "/api/ready")
+          assert st_ready == 200 and ready_deg["ready"] is True
+          assert ready_deg["simulator"] == "unreachable"
+          assert "simulator_unreachable" in ready_deg["degraded_reasons"]
+
+          st_tog, tog = req(
+              "POST",
+              "/api/consents/toggle",
+              {"purpose_id": target["purpose_id"], "action": "WITHDRAW", "reason_code": "PRIVACY_CONCERN"},
+              headers={"Idempotency-Key": "ci-5c-outage-001", "X-Aether-CSRF": csrf},
+          )
+          assert st_tog == 202
+          assert tog["consent_status"] == "WITHDRAWAL_REQUESTED"
+
+          subprocess.run(["docker", "compose", "start", "fiduciary-simulator"], check=True)
+          for _ in range(30):
+              try:
+                  with urllib.request.urlopen("http://127.0.0.1:8001/ready", timeout=2) as r:
+                      if r.status == 200:
+                          break
+              except Exception:
+                  pass
+              time.sleep(1)
+
+          settled = False
+          for _ in range(45):
+              _, cur_tata = req("GET", "/api/fiduciaries/tata/consents?lang=en")
+              cur_p = next(p for p in cur_tata["purposes"] if p["purpose_id"] == target["purpose_id"])
+              if cur_p["consent_status"] == "WITHDRAWN" and cur_p["last_webhook_status"] == "ACKNOWLEDGED":
+                  settled = True
+                  break
+              time.sleep(1)
+          assert settled, "TATA withdrawal did not auto-recover to WITHDRAWN + ACKNOWLEDGED after simulator recovery"
+          print("Phase 5C Docker Compose simulator outage -> auto-recovery PASSED")
+          PY
+
       - name: Verify container restart recovery & audit persistence
         run: |
-          docker compose restart postgres redis fiduciary-simulator
+          docker compose restart postgres redis outbox-worker fiduciary-simulator
           for i in $(seq 1 40); do
             if curl -sf http://127.0.0.1:8000/api/ready | grep -q '"ready":true'; then break; fi
             sleep 2

@@ -37,6 +37,8 @@ from app.security import (
 settings = get_settings()
 engine = build_sim_engine(settings.simulator_database_url)
 SessionLocal = make_session_factory(engine)
+# Runtime fault overrides (rate limit 429 + retry-after) avoiding schema drift on existing DB migrations
+_EXTRA_FAULTS: dict[str, dict[str, Any]] = {}
 
 
 class OutboundWebhookBody(BaseModel):
@@ -58,6 +60,8 @@ class OutboundWebhookBody(BaseModel):
 class FaultUpdateBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     force_503: bool | None = None
+    force_429: bool | None = None
+    retry_after_seconds: int | None = None
     artificial_delay_ms: int | None = None
     force_bad_ack_sig: bool | None = None
     skip_async_callback: bool | None = None
@@ -100,7 +104,7 @@ async def get_db() -> AsyncSession:
 @app.exception_handler(HTTPException)
 async def http_exc_handler(_req: Request, exc: HTTPException):
     detail = exc.detail if isinstance(exc.detail, dict) else {"code": "SIMULATOR_ERROR", "message": str(exc.detail)}
-    return JSONResponse(status_code=exc.status_code, content={"error": detail})
+    return JSONResponse(status_code=exc.status_code, content={"error": detail}, headers=exc.headers)
 
 
 @app.get("/health")
@@ -169,8 +173,19 @@ async def receive_consent_webhook(
     fault_row = (
         await db.execute(select(SimulatorFaultConfig).where(SimulatorFaultConfig.tenant_slug == company))
     ).scalar_one_or_none()
+    extra_fault = _EXTRA_FAULTS.get(company, {})
     if fault_row and fault_row.artificial_delay_ms > 0:
         await asyncio.sleep(min(fault_row.artificial_delay_ms, 15000) / 1000.0)
+    if extra_fault.get("force_429"):
+        retry_after = max(1, min(int(extra_fault.get("retry_after_seconds") or 2), 60))
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail={
+                "code": "SIMULATED_RATE_LIMITED",
+                "message": f"Simulated 429 rate limit for {company}; retry after {retry_after}s.",
+            },
+            headers={"Retry-After": str(retry_after)},
+        )
     if fault_row and fault_row.force_503:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -368,11 +383,14 @@ async def list_records(company: TenantSlug, db: AsyncSession = Depends(get_db)):
     fault = (
         await db.execute(select(SimulatorFaultConfig).where(SimulatorFaultConfig.tenant_slug == company))
     ).scalar_one_or_none()
+    extra_fault = _EXTRA_FAULTS.get(company, {})
     return {
         "tenant": company,
         "is_simulated": True,
         "fault_config": {
             "force_503": fault.force_503 if fault else False,
+            "force_429": bool(extra_fault.get("force_429", False)),
+            "retry_after_seconds": int(extra_fault.get("retry_after_seconds", 2)),
             "artificial_delay_ms": fault.artificial_delay_ms if fault else 0,
             "force_bad_ack_sig": fault.force_bad_ack_sig if fault else False,
         },
@@ -410,11 +428,18 @@ async def update_faults(company: TenantSlug, body: FaultUpdateBody, db: AsyncSes
         fault.force_bad_ack_sig = body.force_bad_ack_sig
     if body.skip_async_callback is not None:
         fault.skip_async_callback = body.skip_async_callback
+    extra_fault = _EXTRA_FAULTS.setdefault(company, {"force_429": False, "retry_after_seconds": 2})
+    if body.force_429 is not None:
+        extra_fault["force_429"] = bool(body.force_429)
+    if body.retry_after_seconds is not None:
+        extra_fault["retry_after_seconds"] = max(1, min(int(body.retry_after_seconds), 60))
     fault.updated_at = now
     await db.commit()
     return {
         "tenant": company,
         "force_503": fault.force_503,
+        "force_429": bool(extra_fault.get("force_429", False)),
+        "retry_after_seconds": int(extra_fault.get("retry_after_seconds", 2)),
         "artificial_delay_ms": fault.artificial_delay_ms,
         "force_bad_ack_sig": fault.force_bad_ack_sig,
     }
@@ -437,6 +462,7 @@ async def reset_simulator(items: list[SeedRecordItem] | None = None, db: AsyncSe
         raise HTTPException(status_code=403, detail={"code": "FORBIDDEN", "message": "Reset disabled."})
     REVOKED_KIDS.clear()
     ACTIVE_INBOUND_KID_OVERRIDE.clear()
+    _EXTRA_FAULTS.clear()
     await db.execute(delete(SimulatorNonce))
     await db.execute(delete(SimulatorIdempotencyKey))
     await db.execute(delete(SimulatorFaultConfig))

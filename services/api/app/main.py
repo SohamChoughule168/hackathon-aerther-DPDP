@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from contextlib import asynccontextmanager
 import time
+from typing import Any
 import uuid
 
 import httpx
@@ -10,13 +11,14 @@ from fastapi import FastAPI, HTTPException, Request, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-from sqlalchemy import text
+from sqlalchemy import func, select, text
 
 from app.core.config import get_settings
 from app.core.deps import set_security_store
 from app.core.logging import configure_logging, correlation_id_ctx, sanitize_log_text
+from app.core.resilience import get_anchor_circuit, get_telemetry, get_webhook_circuits
 from app.core.security import SecurityStore
-from app.db.models import Base
+from app.db.models import AuditAnchorDelivery, Base, WebhookDelivery
 from app.db.seed import seed_demo_data
 from app.db.session import get_db_manager, sync_sqlite_append_only_triggers
 from app.modules.admin.router import router as admin_router
@@ -113,6 +115,10 @@ async def sanitized_http_exception(_req: Request, exc: HTTPException):
         msg = sanitize_log_text(str(exc.detail))
         corr_id = None
         details = None
+    if exc.status_code >= 500:
+        get_telemetry().record_api_error(
+            path=_req.url.path, error_code=code, correlation_id=corr_id
+        )
     return JSONResponse(
         status_code=exc.status_code,
         content={
@@ -150,6 +156,11 @@ async def sanitized_validation_exception(_req: Request, exc: RequestValidationEr
 @app.exception_handler(Exception)
 async def sanitized_unhandled_exception(_req: Request, exc: Exception):
     logger.error("Unhandled API exception: %s", type(exc).__name__)
+    get_telemetry().record_api_error(
+        path=_req.url.path,
+        error_code=type(exc).__name__,
+        correlation_id=correlation_id_ctx.get(),
+    )
     return JSONResponse(
         status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
         content={
@@ -164,6 +175,7 @@ async def sanitized_unhandled_exception(_req: Request, exc: Exception):
 @app.get("/api/health", response_model=HealthResponse, tags=["Auth"])
 async def health_check() -> HealthResponse:
     db_ok = "error"
+    degraded: list[str] = []
     mgr = get_db_manager()
     try:
         async with mgr.session_factory() as session:
@@ -171,11 +183,20 @@ async def health_check() -> HealthResponse:
             db_ok = "sqlite" if settings.is_sqlite else "postgresql"
     except Exception:
         db_ok = "unreachable"
+        degraded.append("database_unreachable")
     redis_ok, redis_mode = await sec_store.health_ok()
+    if not redis_ok:
+        degraded.append("redis_unreachable")
+    ai_circuit = get_ai_registry().get_health(settings).circuit_state
+    if ai_circuit == "OPEN":
+        degraded.append("ai_circuit_open")
+    if get_anchor_circuit().current_state() == "OPEN":
+        degraded.append("anchor_circuit_open")
     return HealthResponse(
-        status="ok" if db_ok not in ("error", "unreachable") and redis_ok else "degraded",
+        status="ok" if db_ok not in ("error", "unreachable") and redis_ok and not degraded else "degraded",
         database=db_ok,
         redis=redis_mode,
+        degraded_reasons=degraded,
         prototype_disclaimer=(
             "Hackathon prototype (NOT a registered DPDP Consent Manager). Fiduciary endpoints are simulators only."
         ),
@@ -185,35 +206,101 @@ async def health_check() -> HealthResponse:
 @app.get("/api/ready", response_model=ReadinessResponse, tags=["Auth"])
 async def readiness_check():
     db_ok = "error"
+    dlq_count = 0
+    anchor_pending = 0
+    anchor_failed = 0
+    degraded: list[str] = []
     mgr = get_db_manager()
     try:
         async with mgr.session_factory() as session:
             await session.execute(text("SELECT 1"))
             db_ok = "sqlite" if settings.is_sqlite else "postgresql"
+            dlq_count = int(
+                (
+                    await session.execute(
+                        select(func.count(WebhookDelivery.id)).where(
+                            WebhookDelivery.status == "FAILED_DLQ"
+                        )
+                    )
+                ).scalar_one()
+                or 0
+            )
+            anchor_pending = int(
+                (
+                    await session.execute(
+                        select(func.count(AuditAnchorDelivery.id)).where(
+                            AuditAnchorDelivery.status.in_(
+                                ["EXTERNAL_WORM_PENDING", "EXTERNAL_WORM_CLAIMED"]
+                            )
+                        )
+                    )
+                ).scalar_one()
+                or 0
+            )
+            anchor_failed = int(
+                (
+                    await session.execute(
+                        select(func.count(AuditAnchorDelivery.id)).where(
+                            AuditAnchorDelivery.status.in_(
+                                ["ANCHOR_FAILED", "ANCHOR_VERIFICATION_FAILED"]
+                            )
+                        )
+                    )
+                ).scalar_one()
+                or 0
+            )
     except Exception:
         db_ok = "unreachable"
+        degraded.append("database_unreachable")
 
     redis_ok, redis_mode = await sec_store.health_ok()
+    if not redis_ok:
+        degraded.append("redis_unreachable")
     heartbeat = await sec_store.get_worker_heartbeat()
+    if heartbeat is not None and not heartbeat.get("healthy", True):
+        degraded.append("worker_heartbeat_stale")
 
     sim_status = "unknown"
     try:
-        sim_health_url = f"{settings.fiduciary_simulator_base_url.rstrip('/')}/health"
-        async with httpx.AsyncClient(timeout=1.5) as client:
+        base_sim = settings.fiduciary_simulator_base_url.rstrip("/").replace("://localhost:", "://127.0.0.1:")
+        sim_health_url = f"{base_sim}/health"
+        async with httpx.AsyncClient(
+            timeout=httpx.Timeout(connect=0.5, read=1.0, write=0.5, pool=0.5)
+        ) as client:
             r = await client.get(sim_health_url)
             sim_status = "ok" if r.status_code == 200 else f"http_{r.status_code}"
     except Exception:
         sim_status = "unreachable"
+    if sim_status != "ok":
+        degraded.append("simulator_unreachable")
+
+    ai_circuit = get_ai_registry().get_health(settings).circuit_state
+    if ai_circuit == "OPEN":
+        degraded.append("ai_circuit_open")
+    if dlq_count > 0:
+        degraded.append("webhook_dlq_backlog")
+    if anchor_failed > 0:
+        degraded.append("anchor_failed_backlog")
+    for slug, cinfo in get_webhook_circuits().snapshot().items():
+        if cinfo["state"] == "OPEN":
+            degraded.append(f"webhook_circuit_open:{slug}")
 
     is_ready = db_ok not in ("error", "unreachable") and redis_ok
+    overall_status: Any = "not_ready" if not is_ready else ("degraded" if degraded else "ready")
     payload = ReadinessResponse(
         ready=is_ready,
+        status=overall_status,
         database=db_ok,
         redis=redis_mode,
         worker_heartbeat=heartbeat,
         simulator=sim_status,
         ocr_masking_enabled=settings.ocr_pii_masking_enabled,
         ai_dpa_verified=settings.ai_dpa_verified,
+        ai_circuit_state=ai_circuit,
+        webhook_dlq_count=dlq_count,
+        anchor_pending_count=anchor_pending,
+        anchor_failed_count=anchor_failed,
+        degraded_reasons=degraded,
         environment=settings.app_env,
     )
     if not is_ready:

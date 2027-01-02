@@ -121,6 +121,7 @@ test.describe("AETHER '27 Citizen Consent Manager End-to-End", () => {
     await page.getByRole("button", { name: "Authenticate Operator" }).click();
 
     await expect(page.getByRole("heading", { name: "DPO & Simulator Operations" })).toBeVisible({ timeout: 10_000 });
+    await expect(page.getByText(/System Resilience & Dependency Health/i)).toBeVisible();
     await expect(page.getByText(/Reliance \(Jio \/ Retail Simulator\)/i)).toBeVisible();
     await expect(page.getByText(/External Audit Anchoring & WORM Checkpoints/i)).toBeVisible();
     await expect(page.getByText(/Webhook Outbox Deliveries/i)).toBeVisible();

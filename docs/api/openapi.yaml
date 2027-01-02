@@ -32,14 +32,32 @@ paths:
   /api/health:
     get:
       tags: [Auth]
-      summary: Service and database health check
+      summary: Service liveness and core dependency check
       responses:
         "200":
-          description: Healthy service status
+          description: Service status (ok or degraded)
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/HealthResponse"
+
+  /api/ready:
+    get:
+      tags: [Auth]
+      summary: Deep readiness and degraded subsystem check (503 if DB or strict Redis unavailable)
+      responses:
+        "200":
+          description: Ready or degraded with core persistence available
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ReadinessResponse"
+        "503":
+          description: Required DB or Redis security store unavailable
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ReadinessResponse"
 
   /api/auth/demo-login:
     post:
@@ -823,11 +841,33 @@ paths:
               type: object
               properties:
                 force_503: { type: boolean }
+                force_429: { type: boolean }
+                retry_after_seconds: { type: integer, minimum: 1, maximum: 60 }
                 artificial_delay_ms: { type: integer, minimum: 0, maximum: 15000 }
                 force_bad_ack_sig: { type: boolean }
       responses:
         "200":
           description: Fault configuration updated
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+        "503":
+          description: Simulator service unreachable
+
+  /api/admin/system/resilience:
+    get:
+      tags: [Admin Console (Supporting)]
+      summary: Retrieve non-PII operational telemetry, worker health, circuit breakers, and backlog depth
+      description: Allowed roles — DPO_VIEWER, AUDITOR, ADMIN.
+      security: [{ adminCookieAuth: [] }, { adminBearerAuth: [] }]
+      responses:
+        "200":
+          description: Subsystem resilience snapshot
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SystemResilienceResponse"
         "401":
           $ref: "#/components/responses/UnauthorizedError"
         "403":
@@ -1058,12 +1098,58 @@ components:
 
     HealthResponse:
       type: object
-      required: [status, service, database, is_registered_consent_manager]
+      required: [status, database, redis, simulator_mode, prototype_disclaimer]
       properties:
         status: { type: string, enum: [ok, degraded] }
-        service: { type: string }
-        database: { type: string, enum: [connected, unreachable] }
-        is_registered_consent_manager: { type: boolean, const: false }
+        database: { type: string }
+        redis: { type: string }
+        simulator_mode: { type: string, const: SIMULATED_ONLY }
+        degraded_reasons:
+          type: array
+          items: { type: string }
+        prototype_disclaimer: { type: string }
+
+    ReadinessResponse:
+      type: object
+      required: [ready, status, database, redis, simulator, ocr_masking_enabled, ai_dpa_verified, ai_circuit_state, environment]
+      properties:
+        ready: { type: boolean }
+        status: { type: string, enum: [ready, degraded, not_ready] }
+        database: { type: string }
+        redis: { type: string }
+        worker_heartbeat: { type: object, nullable: true }
+        simulator: { type: string }
+        ocr_masking_enabled: { type: boolean }
+        ai_dpa_verified: { type: boolean }
+        ai_circuit_state: { type: string, enum: [CLOSED, OPEN, HALF_OPEN] }
+        webhook_dlq_count: { type: integer }
+        anchor_pending_count: { type: integer }
+        anchor_failed_count: { type: integer }
+        degraded_reasons:
+          type: array
+          items: { type: string }
+        environment: { type: string }
+
+    SystemResilienceResponse:
+      type: object
+      required: [is_simulated_environment, checked_at, api_status, database, redis, worker, webhooks, simulators, audit_anchoring, ai_provider, telemetry]
+      properties:
+        is_simulated_environment: { type: boolean, const: true }
+        checked_at: { type: string, format: date-time }
+        api_status: { type: string, enum: [ok, degraded] }
+        database: { type: object }
+        redis: { type: object }
+        worker: { type: object }
+        webhooks: { type: object }
+        simulators:
+          type: array
+          items: { type: object }
+        audit_anchoring: { type: object }
+        ai_provider: { type: object }
+        telemetry: { type: object }
+        degraded_reasons:
+          type: array
+          items: { type: string }
 
     CitizenSession:
       type: object

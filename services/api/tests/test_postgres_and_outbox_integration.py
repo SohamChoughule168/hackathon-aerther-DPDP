@@ -207,6 +207,35 @@ async def test_postgres16_role_isolation_triggers_and_concurrent_skip_locked(mon
         assert len(claimed_ids) == 4
         assert len(set(claimed_ids)) == 4
         assert set(claimed_ids) == set(created_ids)
+        # 6. Verify PG16 session statement_timeout & stale DISPATCHED lease reclaim under SKIP LOCKED
+        async with mgr.session_factory() as session:
+            stmt_to = (await session.execute(text("SHOW statement_timeout"))).scalar_one()
+            assert stmt_to in ("8s", "8000ms")
+            stale_id = created_ids[0]
+            await session.execute(
+                text(
+                    "UPDATE webhook_deliveries SET updated_at = :old_ts WHERE id = :id"
+                ),
+                {
+                    "old_ts": now.replace(year=now.year - 1) if now.month != 2 or now.day != 29 else now,
+                    "id": stale_id,
+                },
+            )
+            await session.commit()
+
+        from app.modules.webhooks.service import reclaim_stale_dispatched_deliveries
+
+        async with mgr.session_factory() as session:
+            reclaimed_cnt = await reclaim_stale_dispatched_deliveries(session, settings=settings)
+            await session.commit()
+            assert reclaimed_cnt >= 1
+            reclaimed_status = (
+                await session.execute(
+                    text("SELECT status FROM webhook_deliveries WHERE id = :id"),
+                    {"id": stale_id},
+                )
+            ).scalar_one()
+            assert reclaimed_status == "RETRYING"
     finally:
         await sim_engine.dispose()
         await mgr.dispose()

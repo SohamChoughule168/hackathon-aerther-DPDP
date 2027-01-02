@@ -127,6 +127,24 @@ class Settings(BaseSettings):
     rate_limit_rpm_citizen: int = 120
     rate_limit_rpm_ai: int = 20
 
+    # --- Phase 5C Resilience: DB Pools, Timeouts, Leases & Circuit Breakers ---
+    db_pool_size: int = 10
+    db_max_overflow: int = 10
+    db_pool_timeout_seconds: float = 5.0
+    db_pool_recycle_seconds: int = 900
+    db_statement_timeout_ms: int = 8000
+
+    webhook_connect_timeout_seconds: float = 2.0
+    webhook_read_timeout_seconds: float = 8.0
+    webhook_dispatch_lease_seconds: int = 30
+    webhook_concurrency_per_fiduciary: int = 4
+    webhook_circuit_threshold: int = 3
+    webhook_circuit_cooldown_seconds: float = 30.0
+
+    audit_anchor_lease_seconds: int = 45
+    audit_anchor_circuit_threshold: int = 3
+    audit_anchor_circuit_cooldown_seconds: float = 60.0
+
     @field_validator("ai_provider", mode="before")
     @classmethod
     def _normalize_ai_provider(cls, value: Any) -> str:

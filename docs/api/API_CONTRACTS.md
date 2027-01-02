@@ -190,13 +190,15 @@ All `4xx`/`5xx` responses return strict JSON with zero stack traces, SQL strings
 | `/api/notices/{notice_version_id}` | `GET` | Screen 4 / Audit Viewer | Retrieves full immutable 7-year versioned `consent_notices` record accompanying/preceding a consent action |
 | `/api/notice/analyses/{user_id}` | `GET` | Screen 3 | Lists recent non-PII AI scan draft cards for the citizen |
 | `/api/webhooks/fiduciary-ack` | `POST` | Fiduciary Simulator | Receives asynchronous HMAC-signed ACK callbacks (verified via `(fiduciary_slug, INBOUND, kid)`); finalizes `WITHDRAWN`/`STOPPED` or `SIMULATED_DELETED` |
-| `/api/health` | `GET` | Docker / CI | Health & DB connectivity probe |
+| `/api/health` | `GET` | Docker / CI | Health & DB/Redis connectivity + degraded summary |
+| `/api/ready` | `GET` | Docker / CI | Deep readiness (`503` if DB or strict Redis unavailable; discloses `degraded_reasons`, worker heartbeat, AI circuit, DLQ/anchor counts) |
 | `/api/admin/auth/login` | `POST` | Admin Web (`supporting`) | RBAC operator login (`DPO_VIEWER`, `AUDITOR`, `ADMIN`) |
+| `/api/admin/system/resilience` | `GET` | Admin Web (`DPO_VIEWER`/`AUDITOR`/`ADMIN`) | Operational telemetry: DB/Redis latencies, worker heartbeat, webhook/anchor queues, per-fiduciary & AI circuit states, redacted failure log |
 | `/api/admin/fiduciaries/health` | `GET` | Admin Web (`supporting`) | Simulated fiduciary uptime, ACK latency, DLQ counts |
 | `/api/admin/webhooks/deliveries` | `GET` | Admin Web (`supporting`) | Inspect outbox deliveries, HTTP codes, retries |
-| `/api/admin/webhooks/{delivery_id}/retry` | `POST` | Admin Web (`AUDITOR/ADMIN`) | Re-queue `FAILED_DLQ` webhook safely with preserved `Idempotency-Key` |
+| `/api/admin/webhooks/{delivery_id}/retry` | `POST` | Admin Web (`AUDITOR`/`ADMIN`) | Re-queue failed/stalled webhook safely with `Idempotency-Key` & immutable `ADMIN_WEBHOOK_DLQ_RETRY` audit event |
 | `/api/admin/webhooks/keys/rotate` | `POST` | Admin Web (`ADMIN`) | Rotate directional `kid` (`ACTIVE -> VERIFY_ONLY_GRACE`) |
 | `/api/admin/webhooks/keys/{kid}/revoke` | `POST` | Admin Web (`ADMIN`) | Emergency revocation (`REVOKED` zero grace) + pause tenant outbox |
 | `/api/admin/audit/events` | `GET` | Admin Web (`supporting`) | Read-only pseudonymous audit ledger inspection (zero raw PII) |
-| `/api/admin/simulator/{company}/faults` | `PATCH` | Admin Web (`ADMIN`) | Proxy/toggle simulator fault injection (`force_503`, `delay_ms`) for QA/demo |
+| `/api/admin/simulator/{company}/faults` | `PATCH` | Admin Web (`ADMIN`) | Proxy/toggle simulator fault injection (`force_503`, `force_429`, `retry_after_seconds`, `artificial_delay_ms`, `force_bad_ack_sig`) for QA/demo |
 | `/api/admin/demo/reset` | `POST` | Admin Web (`ADMIN`) | Non-prod (`APP_ENV in local/test` & `DEMO_MODE_ENABLED`) demo profile reset (never weakens `aether_app` DB immutability trigger) |
