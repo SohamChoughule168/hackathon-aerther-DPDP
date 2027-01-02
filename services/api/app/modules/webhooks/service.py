@@ -5,7 +5,6 @@ import hashlib
 import hmac
 import json
 import random
-import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -19,7 +18,6 @@ from app.core.security import (
     canonical_json_bytes,
     parse_webhook_signature_header,
     SecurityStore,
-    sha256_hex,
     sign_webhook_body,
 )
 from app.db.base import utc_now

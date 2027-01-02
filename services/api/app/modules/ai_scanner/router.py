@@ -16,7 +16,7 @@ from app.core.deps import (
 from app.core.pii_guard import MAX_UPLOAD_BYTES
 from app.db.models import NoticeAnalysis
 from app.modules.ai_scanner.service import run_notice_analysis
-from app.schemas import LanguageCode, NoticeAnalysisResponse, NoticeJsonAnalyzeRequest
+from app.schemas import NoticeAnalysisResponse, NoticeJsonAnalyzeRequest
 
 
 router = APIRouter(prefix="/api/notice", tags=["AI Notice Scanner"])

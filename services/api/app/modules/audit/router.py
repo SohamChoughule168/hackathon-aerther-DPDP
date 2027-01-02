@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import io
-from datetime import datetime, timezone
+from datetime import timezone
 from typing import Annotated, Any
 
 from fastapi import APIRouter, HTTPException, Query, Response, status

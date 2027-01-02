@@ -155,6 +155,7 @@ def test_ocr_privacy_guard_fail_closed_and_box_redaction():
         b = io.BytesIO()
         img_live.save(b, format="PNG")
         out_png, text_out, _cnts, active_langs = ocr_and_redact_image_in_ram(b.getvalue())
-        assert "eng" in active_langs
+        assert {"eng", "hin", "mar"}.issubset(set(active_langs))
+        assert "9876543210" not in text_out
         assert "ABCDE1234F" not in text_out
         assert len(out_png) > 0

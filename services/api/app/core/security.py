@@ -6,10 +6,8 @@ import hashlib
 import hmac
 import json
 import re
-import secrets
 import time
 import uuid
-from datetime import datetime, timezone
 from typing import Any
 
 import jwt
@@ -235,7 +233,7 @@ class SecurityStore:
                 self.client = client
                 self.using_memory_fallback = False
                 return
-            except Exception as exc:
+            except Exception:
                 if self.settings.app_env.lower() not in {"local", "dev", "development", "test"}:
                     raise
                 # Even in local/test mode when REDIS_MEMORY_FALLBACK=false, keep non-fallback flag strict!

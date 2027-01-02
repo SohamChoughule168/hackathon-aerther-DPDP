@@ -4,7 +4,7 @@ from __future__ import annotations
 import uuid
 from typing import Annotated
 
-from fastapi import APIRouter, BackgroundTasks, Header, HTTPException, Response, status
+from fastapi import APIRouter, BackgroundTasks, Header, HTTPException, status
 from fastapi.responses import JSONResponse
 from sqlalchemy import select
 

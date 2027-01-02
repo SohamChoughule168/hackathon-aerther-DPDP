@@ -7,7 +7,6 @@ from pathlib import Path
 from typing import AsyncGenerator
 
 import httpx
-import pytest
 import pytest_asyncio
 
 REPO_ROOT = Path(__file__).resolve().parents[3]

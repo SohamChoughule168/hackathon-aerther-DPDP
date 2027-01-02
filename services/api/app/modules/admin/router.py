@@ -9,7 +9,7 @@ import httpx
 from argon2 import PasswordHasher
 from argon2.exceptions import VerifyMismatchError
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Path, Query, Response, status
-from sqlalchemy import func, select, text
+from sqlalchemy import func, select
 
 from app.core.deps import (
     AdminPrincipal,

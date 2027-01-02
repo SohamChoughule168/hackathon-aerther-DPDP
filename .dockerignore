@@ -1,0 +1,17 @@
+.git
+.env
+.env.*
+!.env.example
+.venv
+**/node_modules
+**/.next
+**/__pycache__
+**/*.pyc
+**/.pytest_cache
+**/.ruff_cache
+**/*.db
+**/*.db-shm
+**/*.db-wal
+**/.local_dev_ed25519.json
+apps/*/test-results
+apps/*/playwright-report

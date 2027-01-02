@@ -12,20 +12,17 @@ import sys
 import uuid
 from pathlib import Path
 
-import httpx
 import pytest
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError, ProgrammingError
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
-from app.core.config import Settings, get_settings
-from app.core.security import SecurityStore
+from app.core.config import get_settings
 from app.db.base import utc_now
-from app.db.models import AuditEvent, ConsentPurpose, Fiduciary, User, UserConsent, WebhookDelivery
+from app.db.models import WebhookDelivery
 from app.db.seed import AARAV_ID, seed_demo_data
 from app.db.session import DatabaseManager
-from app.modules.webhooks.service import claim_due_deliveries, run_outbox_cycle
-from tests.conftest import _load_simulator_app
+from app.modules.webhooks.service import claim_due_deliveries
 
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -111,10 +108,6 @@ async def test_postgres16_role_isolation_triggers_and_concurrent_skip_locked(mon
             assert alias == "Aarav (Demo)"
 
         # 5. Concurrent SKIP LOCKED worker claim verification across 4 queued outbox items
-        sim_app, pg_sim_engine, _ = _load_simulator_app(tmp_path / "unused.db")
-        # Override simulator engine inside imported app to share PG simulator schema? Use isolated temp SQLite transport or PG!
-        sim_transport = httpx.ASGITransport(app=sim_app)
-
         async with mgr.session_factory() as session:
             now = utc_now()
             rel_fid = (await session.execute(text("SELECT id FROM fiduciaries WHERE slug='reliance'"))).scalar_one()
@@ -178,7 +171,6 @@ async def test_postgres16_role_isolation_triggers_and_concurrent_skip_locked(mon
         assert len(claimed_ids) == 4
         assert len(set(claimed_ids)) == 4
         assert set(claimed_ids) == set(created_ids)
-        await pg_sim_engine.dispose()
     finally:
         await sim_engine.dispose()
         await mgr.dispose()

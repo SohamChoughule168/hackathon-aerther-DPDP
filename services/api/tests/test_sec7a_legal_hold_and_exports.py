@@ -9,7 +9,6 @@ import pytest
 @pytest.mark.asyncio
 async def test_sec7a_indicate_non_consent_and_cessation_alias(aarav_client):
     client = aarav_client["client"]
-    uid = aarav_client["user_id"]
     headers = aarav_client["headers"]
 
     best = (await client.get("/api/fiduciaries/best/consents", headers=headers)).json()
