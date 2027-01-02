@@ -127,8 +127,15 @@
     "exportPdfBtn": "ऑडिट PDF डाउनलोड करें",
     "verifyReceiptBtn": "रसीद सत्यापित करें",
     "viewNoticeBtn": "7-वर्षीय नोटिस देखें",
+    "viewProofBtn": "मर्कल प्रमाण देखें",
     "chainStatus": "चेन अखंडता:",
-    "anchorStatus": "रूट एंकर प्रमाण:"
+    "anchorStatus": "रूट एंकर प्रमाण:",
+    "anchorHealthTitle": "बाहरी WORM चेकपॉइंट और एंकर स्थिति",
+    "badgeLocalCreated": "स्थानीय ऑडिट रसीद निर्मित",
+    "badgeExternalPending": "बाहरी एंकर लंबित",
+    "badgeExternalVerified": "बाहरी चेकपॉइंट सत्यापित",
+    "badgeAnchorUnavailable": "एंकर अनुपलब्ध",
+    "badgeVerificationFailed": "सत्यापन विफल"
   },
   "common": {
     "loading": "गोपनीयता रिकॉर्ड लोड हो रहे हैं...",

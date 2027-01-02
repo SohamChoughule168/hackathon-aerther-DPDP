@@ -22,7 +22,9 @@ from app.core.security import create_admin_jwt
 from app.db.base import utc_now
 from app.db.models import (
     AdminOperator,
+    AuditAnchorDelivery,
     AuditEvent,
+    AuditHashRoot,
     Base,
     Fiduciary,
     WebhookDelivery,
@@ -31,6 +33,12 @@ from app.db.models import (
 from app.db.seed import seed_demo_data
 from app.db.session import get_db_manager
 from app.modules.ai_scanner.providers import get_ai_registry
+from app.modules.audit.service import (
+    get_anchor_health_summary,
+    process_single_anchor_delivery,
+    seal_global_merkle_checkpoint,
+)
+from app.modules.audit.signer import get_signing_key_status_map
 from app.modules.webhooks.service import dispatch_single_delivery
 from app.schemas import (
     AdminLoginRequest,
@@ -263,6 +271,150 @@ async def list_pseudonymous_audit_events(
             }
             for r in rows
         ]
+    }
+
+
+async def _run_admin_anchor_dispatch(delivery_id: str, settings) -> None:
+    mgr = get_db_manager()
+    await process_single_anchor_delivery(
+        mgr.session_factory, delivery_id=delivery_id, settings=settings
+    )
+
+
+@router.get("/audit/anchors")
+async def get_admin_audit_anchors(
+    _admin: Annotated[AdminPrincipal, Depends(require_admin_roles("DPO_VIEWER", "AUDITOR", "ADMIN"))],
+    db: DbSessionDep,
+    settings: SettingsDep,
+) -> dict[str, Any]:
+    health_summary = await get_anchor_health_summary(db, settings=settings)
+    key_meta = await get_signing_key_status_map(db, settings)
+    deliveries = (
+        await db.execute(
+            select(AuditAnchorDelivery)
+            .order_by(AuditAnchorDelivery.checkpoint_seq.desc())
+            .limit(40)
+        )
+    ).scalars().all()
+    root_ids = [d.root_id for d in deliveries]
+    roots_map: dict[str, AuditHashRoot] = {}
+    if root_ids:
+        roots_rows = (
+            await db.execute(select(AuditHashRoot).where(AuditHashRoot.id.in_(root_ids)))
+        ).scalars().all()
+        roots_map = {r.id: r for r in roots_rows}
+
+    last_verified_at = None
+    for d in deliveries:
+        if d.status == "EXTERNAL_WORM_VERIFIED" and d.verified_at:
+            last_verified_at = d.verified_at.isoformat()
+            break
+    if last_verified_at is None and deliveries:
+        # Use local checkpoint timestamp strictly labeled under simulated mode
+        if deliveries[0].status == "SIMULATED_LOCAL":
+            last_verified_at = deliveries[0].created_at.isoformat()
+
+    items = []
+    for d in deliveries:
+        root = roots_map.get(d.root_id)
+        items.append(
+            {
+                "delivery_id": d.id,
+                "root_id": d.root_id,
+                "checkpoint_seq": d.checkpoint_seq,
+                "provider_name": d.provider_name,
+                "status": d.status,
+                "merkle_root": root.root_hash if root else None,
+                "event_count": root.event_count if root else 0,
+                "from_global_seq": root.from_global_seq if root else None,
+                "to_global_seq": root.to_global_seq if root else None,
+                "key_id": root.key_id if root else health_summary["active_key_id"],
+                "bucket_name": d.bucket_name,
+                "object_key": d.object_key,
+                "object_generation": d.object_generation,
+                "retention_mode": d.retention_mode,
+                "retention_expires_at": (
+                    d.retention_expires_at.isoformat() if d.retention_expires_at else None
+                ),
+                "attempt_count": d.attempt_count,
+                "max_attempts": d.max_attempts,
+                "last_http_status": d.last_http_status,
+                "last_error_code": d.last_error_code,
+                "last_error_message": d.last_error_message,
+                "verified_at": d.verified_at.isoformat() if d.verified_at else None,
+                "updated_at": d.updated_at.isoformat(),
+            }
+        )
+
+    return {
+        "summary": {
+            **health_summary,
+            "last_anchor_activity_at": last_verified_at,
+        },
+        "signing_keys": list(key_meta.values()),
+        "deliveries": items,
+    }
+
+
+@router.post("/audit/anchors/seal", status_code=status.HTTP_202_ACCEPTED)
+async def seal_pending_audit_checkpoint(
+    background_tasks: BackgroundTasks,
+    _admin: Annotated[AdminPrincipal, Depends(require_admin_roles("AUDITOR", "ADMIN"))],
+    db: DbSessionDep,
+    settings: SettingsDep,
+) -> dict[str, Any]:
+    res = await seal_global_merkle_checkpoint(db, settings=settings)
+    if res is None:
+        return {"status": "no_pending_events", "checkpoint_id": None}
+    root, delivery = res
+    await db.commit()
+    if (
+        settings.inline_outbox_dispatch
+        and delivery.status == "EXTERNAL_WORM_PENDING"
+    ):
+        background_tasks.add_task(_run_admin_anchor_dispatch, delivery.id, settings)
+    return {
+        "status": delivery.status,
+        "checkpoint_id": root.id,
+        "checkpoint_seq": root.checkpoint_seq,
+        "delivery_id": delivery.id,
+        "event_count": root.event_count,
+    }
+
+
+@router.post("/audit/anchors/{delivery_id}/retry", status_code=status.HTTP_202_ACCEPTED)
+async def retry_audit_anchor_delivery(
+    delivery_id: str,
+    background_tasks: BackgroundTasks,
+    _admin: Annotated[AdminPrincipal, Depends(require_admin_roles("AUDITOR", "ADMIN"))],
+    db: DbSessionDep,
+    settings: SettingsDep,
+) -> dict[str, Any]:
+    delivery = await db.get(AuditAnchorDelivery, delivery_id)
+    if not delivery:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail={
+                "error_code": "ANCHOR_DELIVERY_NOT_FOUND",
+                "message": "Audit anchor delivery not found.",
+            },
+        )
+    if delivery.status == "EXTERNAL_WORM_VERIFIED":
+        return {"status": "already_verified", "delivery_id": delivery_id}
+
+    if delivery.provider_name != "local_simulated":
+        delivery.status = "EXTERNAL_WORM_PENDING"
+        delivery.next_retry_at = utc_now()
+        delivery.last_error_code = None
+        delivery.last_error_message = None
+        await db.commit()
+
+    if settings.inline_outbox_dispatch:
+        background_tasks.add_task(_run_admin_anchor_dispatch, delivery.id, settings)
+    return {
+        "status": "requeued",
+        "delivery_id": delivery.id,
+        "checkpoint_seq": delivery.checkpoint_seq,
     }
 
 

@@ -39,9 +39,10 @@ jobs:
           pip install pyyaml openapi-spec-validator
 
       - name: Run Ruff lint
-        run: ruff check app tests
+        run: |
+          ruff check app tests ../../scripts/verify_audit_anchor.py
 
-      - name: Run SQLite/FakeRedis Pytest suite + Fail-Closed Redis & OCR guards
+      - name: Run SQLite/FakeRedis Pytest suite + Phase 5A/5B security guards (cloud integration remains opt-in)
         env:
           APP_ENV: test
           DEMO_MODE_ENABLED: "true"
@@ -49,7 +50,12 @@ jobs:
           GEMINI_TIER_MODE: hackathon_synthetic_demo
           AI_DPA_VERIFIED: "false"
           OCR_PII_MASKING_ENABLED: "false"
+          AUDIT_ANCHOR_PROVIDER: local_simulated
         run: pytest -v tests
+
+      - name: Verify standalone CLI verifier runs with zero web ORM dependencies
+        working-directory: .
+        run: python scripts/verify_audit_anchor.py --help >/dev/null
 
       - name: Validate OpenAPI 3.1 spec
         working-directory: .

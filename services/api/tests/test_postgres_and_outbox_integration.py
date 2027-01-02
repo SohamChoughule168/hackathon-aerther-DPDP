@@ -84,15 +84,23 @@ async def test_postgres16_role_isolation_triggers_and_concurrent_skip_locked(mon
                 await session.commit()
             await session.rollback()
 
+            with pytest.raises(DBAPIError):
+                await session.execute(text("UPDATE audit_checkpoint_leaves SET leaf_index = 99"))
+                await session.commit()
+            await session.rollback()
+
             # 2. Verify aether_app cannot read or write simulator schema
             with pytest.raises((DBAPIError, ProgrammingError)):
                 await session.execute(text("SELECT * FROM simulator.simulator_processing_records"))
             await session.rollback()
 
-        # 3. Verify sim_app cannot read citizen core tables in public schema
+        # 3. Verify sim_app cannot read citizen core tables or Phase 5B tables in public schema
         async with AsyncSession(sim_engine) as sim_sess:
             with pytest.raises((DBAPIError, ProgrammingError)):
                 await sim_sess.execute(text("SELECT id, phone_hash FROM public.users"))
+            await sim_sess.rollback()
+            with pytest.raises((DBAPIError, ProgrammingError)):
+                await sim_sess.execute(text("SELECT id FROM public.audit_anchor_deliveries"))
             await sim_sess.rollback()
 
         # 4. Transaction rollback preserves audit chain & state

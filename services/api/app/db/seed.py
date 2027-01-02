@@ -19,7 +19,6 @@ from app.core.security import (
 from app.db.models import (
     AdminOperator,
     AuditEvent,
-    AuditHashRoot,
     ConsentNotice,
     ConsentPurpose,
     ConsentReceipt,
@@ -28,6 +27,7 @@ from app.db.models import (
     UserConsent,
     WebhookKeyState,
 )
+from app.modules.audit.service import seal_global_merkle_checkpoint
 
 
 AARAV_ID = "11111111-1111-4111-8111-111111111111"
@@ -683,7 +683,6 @@ async def seed_demo_data(db: AsyncSession, settings: Settings) -> dict[str, int]
         prefix = "55555555-5555-4555-8555-5555555555"
         seq = 1
         prev_hash: str | None = None
-        last_hash: str | None = None
 
         for p_idx, spec in enumerate(PURPOSE_SPECS, start=1):
             suffix = f"{user_idx}{p_idx}"
@@ -813,7 +812,6 @@ async def seed_demo_data(db: AsyncSession, settings: Settings) -> dict[str, int]
                     )
                 )
                 prev_hash = ev_hash
-                last_hash = ev_hash
                 seq += 1
 
         # Add one Rule 4 First Schedule Part B DATA_SHARING_RECORDED event on Reliance Retail Loyalty
@@ -870,38 +868,10 @@ async def seed_demo_data(db: AsyncSession, settings: Settings) -> dict[str, int]
                 created_at=share_ts,
             )
         )
-        last_hash = share_hash
 
-        # Anchor signed hash-root checkpoint (explicitly labeled SIMULATED_LOCAL)
-        anchor_ts = now - timedelta(hours=5)
-        root_payload = {
-            "user_id": uid,
-            "root_scope": "PER_USER_CHECKPOINT",
-            "from_chain_seq": 1,
-            "to_chain_seq": seq,
-            "root_hash": last_hash,
-            "event_count": seq,
-            "anchor_uri": settings.audit_anchor_worm_uri,
-            "anchored_at": anchor_ts.isoformat(),
-        }
-        db.add(
-            AuditHashRoot(
-                id=str(uuid.uuid4()),
-                user_id=uid,
-                root_scope="PER_USER_CHECKPOINT",
-                from_chain_seq=1,
-                to_chain_seq=seq,
-                root_hash=last_hash or sha256_hex(uid),
-                event_count=seq,
-                key_id=settings.receipt_key_id,
-                signature_b64=sign_ed25519_payload(
-                    root_payload, settings.receipt_ed25519_private_key
-                ),
-                anchor_uri=settings.audit_anchor_worm_uri,
-                anchor_mode="SIMULATED_LOCAL",
-                anchored_at=anchor_ts,
-            )
-        )
+        # Seal seeded citizen events into an authentic Merkle checkpoint cleanly
+        await db.flush()
 
+    await seal_global_merkle_checkpoint(db, settings=settings)
     await db.commit()
     return {"users": len(citizen_defs), "fiduciaries": len(fiduciary_defs), "purposes": len(PURPOSE_SPECS)}

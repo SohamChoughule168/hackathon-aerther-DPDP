@@ -57,6 +57,41 @@ interface AuditRow {
   created_at: string;
 }
 
+interface AnchorData {
+  summary: {
+    provider_name: string;
+    environment: string;
+    region: string;
+    require_locked_retention: boolean;
+    external_worm_configured: boolean;
+    config_valid: boolean;
+    validation_error: string | null;
+    active_key_id: string;
+    signer_trust_level: string;
+    latest_checkpoint_seq: number;
+    last_anchor_activity_at: string | null;
+    pending_count: number;
+    failed_count: number;
+    verified_external_count: number;
+    simulated_count: number;
+  };
+  deliveries: Array<{
+    delivery_id: string;
+    checkpoint_seq: number;
+    provider_name: string;
+    status: string;
+    merkle_root: string | null;
+    event_count: number;
+    key_id: string;
+    object_generation: string | null;
+    retention_mode: string | null;
+    retention_expires_at: string | null;
+    attempt_count: number;
+    max_attempts: number;
+    last_error_code: string | null;
+  }>;
+}
+
 export default function AdminConsolePage() {
   const [session, setSession] = React.useState<AdminSession | null>(null);
   const [username, setUsername] = React.useState("dpo_admin");
@@ -67,6 +102,7 @@ export default function AdminConsolePage() {
   const [health, setHealth] = React.useState<HealthData | null>(null);
   const [deliveries, setDeliveries] = React.useState<DeliveryItem[]>([]);
   const [auditRows, setAuditRows] = React.useState<AuditRow[]>([]);
+  const [anchorData, setAnchorData] = React.useState<AnchorData | null>(null);
   const [rotateKid, setRotateKid] = React.useState("");
 
   const adminFetch = React.useCallback(
@@ -95,14 +131,16 @@ export default function AdminConsolePage() {
   const refreshAll = React.useCallback(async () => {
     setError(null);
     try {
-      const [h, d, a] = await Promise.all([
+      const [h, d, a, anc] = await Promise.all([
         adminFetch<HealthData>("/api/admin/fiduciaries/health"),
         adminFetch<{ items: DeliveryItem[] }>("/api/admin/webhooks/deliveries"),
         adminFetch<{ items: AuditRow[] }>("/api/admin/audit/events"),
+        adminFetch<AnchorData>("/api/admin/audit/anchors"),
       ]);
       setHealth(h);
       setDeliveries(d.items);
       setAuditRows(a.items);
+      setAnchorData(anc);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Failed to load admin telemetry");
     }
@@ -194,6 +232,17 @@ export default function AdminConsolePage() {
       await refreshAll();
     } catch (e) {
       setError(e instanceof Error ? e.message : "Demo reset failed");
+    }
+  };
+
+  const handleRetryAnchor = async (deliveryId: string) => {
+    setError(null);
+    try {
+      await adminFetch(`/api/admin/audit/anchors/${deliveryId}/retry`, { method: "POST" });
+      setNotice(`Audit anchor delivery ${deliveryId.slice(0, 8)} re-queued.`);
+      await refreshAll();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Anchor retry failed");
     }
   };
 
@@ -417,6 +466,72 @@ export default function AdminConsolePage() {
             </tbody>
           </table>
         </div>
+      </section>
+
+      {/* External Audit Anchor Monitoring (Zero PII) */}
+      <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs">
+        <h2 className="text-sm font-bold text-[#0F2942]">External Audit Anchoring & WORM Checkpoints</h2>
+        {anchorData ? (
+          <>
+            <p className="mt-1 text-xs text-slate-600">
+              Provider: <code>{anchorData.summary.provider_name}</code> · Env:{" "}
+              <code>{anchorData.summary.environment}</code> · Region:{" "}
+              <code>{anchorData.summary.region}</code> · Latest Checkpoint:{" "}
+              <strong>#{anchorData.summary.latest_checkpoint_seq}</strong> · Key:{" "}
+              <code>{anchorData.summary.active_key_id}</code> ({anchorData.summary.signer_trust_level})
+            </p>
+            <p className="mt-1 text-xs text-slate-600">
+              Verified External: <strong>{anchorData.summary.verified_external_count}</strong> · Pending:{" "}
+              <strong>{anchorData.summary.pending_count}</strong> · Failed:{" "}
+              <strong>{anchorData.summary.failed_count}</strong> · Simulated:{" "}
+              <strong>{anchorData.summary.simulated_count}</strong> · Last Anchor Activity:{" "}
+              <code>{anchorData.summary.last_anchor_activity_at || "N/A"}</code>
+            </p>
+            <div className="mt-3 overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead>
+                  <tr className="border-b border-slate-200 text-slate-600">
+                    <th className="py-2 pr-3">Seq</th>
+                    <th className="py-2 pr-3">Status</th>
+                    <th className="py-2 pr-3">Events</th>
+                    <th className="py-2 pr-3">Key ID</th>
+                    <th className="py-2 pr-3">Retention</th>
+                    <th className="py-2 pr-3">Retries</th>
+                    <th className="py-2 pr-3">Error</th>
+                    <th className="py-2">Action</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {anchorData.deliveries.slice(0, 10).map((d) => (
+                    <tr key={d.delivery_id} className="border-b border-slate-100">
+                      <td className="py-2 pr-3 font-bold">#{d.checkpoint_seq}</td>
+                      <td className="py-2 pr-3 font-semibold">{d.status}</td>
+                      <td className="py-2 pr-3">{d.event_count}</td>
+                      <td className="py-2 pr-3"><code>{d.key_id}</code></td>
+                      <td className="py-2 pr-3">{d.retention_mode || "—"}</td>
+                      <td className="py-2 pr-3">{d.attempt_count}/{d.max_attempts}</td>
+                      <td className="py-2 pr-3 text-red-700">{d.last_error_code || "—"}</td>
+                      <td className="py-2">
+                        {(session.role === "ADMIN" || session.role === "AUDITOR") &&
+                        (d.status === "ANCHOR_FAILED" || d.status === "ANCHOR_VERIFICATION_FAILED") ? (
+                          <button
+                            type="button"
+                            onClick={() => handleRetryAnchor(d.delivery_id)}
+                            className="cursor-pointer rounded bg-blue-700 px-2.5 py-1 text-[11px] font-semibold text-white"
+                          >
+                            Retry
+                          </button>
+                        ) : (
+                          "—"
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </>
+        ) : null}
       </section>
 
       {/* Read-Only Pseudonymous Audit Log */}

@@ -3,8 +3,9 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from "react";
 import type {
   AIProviderHealthResponse,
-  AuditHashRoot,
+  AnchorHealthResponse,
   AuditHistoryResponse,
+  ChainVerificationResponse,
   CitizenSession,
   ConsentAction,
   ConsentToggleResponse,
@@ -13,6 +14,7 @@ import type {
   ErrorEnvelope,
   FiduciaryDetailResponse,
   LanguageCode,
+  MerkleProofBundle,
   NoticeAnalysisResponse,
   NoticeRecord,
   ReasonCode,
@@ -273,18 +275,16 @@ export async function fetchVerifyReceipt(receiptId: string): Promise<ReceiptVeri
   return apiFetch<ReceiptVerificationResponse>(`/api/audit/receipts/${receiptId}/verify`);
 }
 
-export async function fetchVerifyChain(userId: string) {
-  return apiFetch<{
-    user_id: string;
-    chain_valid: boolean;
-    event_count: number;
-    latest_chain_seq: number;
-    latest_event_hash: string | null;
-    anchor_verified: boolean;
-    latest_root: AuditHashRoot | null;
-    verified_at: string;
-    scope_notice: string;
-  }>(`/api/audit/verify-chain/${userId}`);
+export async function fetchVerifyChain(userId: string): Promise<ChainVerificationResponse> {
+  return apiFetch<ChainVerificationResponse>(`/api/audit/verify-chain/${userId}`);
+}
+
+export async function fetchAnchorHealth(): Promise<AnchorHealthResponse> {
+  return apiFetch<AnchorHealthResponse>("/api/audit/anchor/health");
+}
+
+export async function fetchEventMerkleProof(auditEventId: string): Promise<MerkleProofBundle> {
+  return apiFetch<MerkleProofBundle>(`/api/audit/events/${auditEventId}/proof`);
 }
 
 export async function fetchAIProviderStatus(): Promise<AIProviderHealthResponse> {

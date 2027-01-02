@@ -127,8 +127,15 @@
     "exportPdfBtn": "Download Audit PDF",
     "verifyReceiptBtn": "Verify Receipt Integrity",
     "viewNoticeBtn": "Inspect 7-Yr Notice",
+    "viewProofBtn": "Inspect Merkle Proof",
     "chainStatus": "Chain Continuity:",
-    "anchorStatus": "Root Anchor Proof:"
+    "anchorStatus": "Root Anchor Proof:",
+    "anchorHealthTitle": "External WORM Checkpoint & Anchoring Status",
+    "badgeLocalCreated": "Local Audit Receipt Created",
+    "badgeExternalPending": "External Anchor Pending",
+    "badgeExternalVerified": "External Checkpoint Verified",
+    "badgeAnchorUnavailable": "Anchor Unavailable",
+    "badgeVerificationFailed": "Verification Failed"
   },
   "common": {
     "loading": "Loading privacy records...",

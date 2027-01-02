@@ -78,6 +78,19 @@ class Settings(BaseSettings):
     receipt_ed25519_private_key: str = ""
     receipt_ed25519_public_key: str = ""
     audit_anchor_worm_uri: str = "local://simulated-checkpoint/aether-27"
+    audit_anchor_provider: Literal["local_simulated", "gcs_worm"] = "local_simulated"
+    audit_anchor_gcs_bucket: str = ""
+    audit_anchor_gcs_prefix: str = "aether-audit-anchors"
+    audit_anchor_gcs_region: str = "asia-south1"
+    audit_anchor_gcs_project: str = ""
+    audit_anchor_require_locked_retention: bool = True
+    audit_anchor_min_retention_days: int = 2555
+    audit_anchor_timeout_seconds: float = 15.0
+    audit_anchor_max_retries: int = 5
+    audit_anchor_batch_size: int = 1
+    audit_anchor_cadence_seconds: int = 60
+    audit_anchor_local_dir: str = ""
+    audit_anchor_signing_public_keys_json: str = ""
 
     api_base_url: str = "http://localhost:8000"
     citizen_app_url: str = "http://localhost:3000"
@@ -121,6 +134,16 @@ class Settings(BaseSettings):
         if raw not in {"synthetic", "gemini"}:
             raise ValueError(
                 f"Unsupported AI_PROVIDER '{raw}'; allowed values: 'synthetic', 'gemini'."
+            )
+        return raw
+
+    @field_validator("audit_anchor_provider", mode="before")
+    @classmethod
+    def _normalize_anchor_provider(cls, value: Any) -> str:
+        raw = str(value or "local_simulated").strip().lower()
+        if raw not in {"local_simulated", "gcs_worm"}:
+            raise ValueError(
+                f"Unsupported AUDIT_ANCHOR_PROVIDER '{raw}'; allowed values: 'local_simulated', 'gcs_worm'."
             )
         return raw
 

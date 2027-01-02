@@ -84,8 +84,12 @@ test.describe("AETHER '27 Citizen Consent Manager End-to-End", () => {
     await page.getByRole("link", { name: /संमती इतिहास/i }).click();
     await expect(page).toHaveURL(/\/history/);
     await page.getByRole("button", { name: "EN" }).click();
+    await expect(page.getByTestId("audit-anchor-status-card")).toContainText("SIMULATED_LOCAL");
     await page.getByRole("button", { name: /Verify Full Hash Chain/i }).click();
     await expect(page.getByText(/Chain Continuity: VERIFIED/i)).toBeVisible();
+    await page.getByRole("button", { name: /Inspect Merkle Proof/i }).first().click();
+    await expect(page.getByText(/Merkle Inclusion & External Anchor Proof/i)).toBeVisible();
+    await page.getByRole("button", { name: "Close" }).click();
 
     // Verify PDF download triggers cleanly
     const [download] = await Promise.all([
@@ -118,6 +122,7 @@ test.describe("AETHER '27 Citizen Consent Manager End-to-End", () => {
 
     await expect(page.getByRole("heading", { name: "DPO & Simulator Operations" })).toBeVisible({ timeout: 10_000 });
     await expect(page.getByText(/Reliance \(Jio \/ Retail Simulator\)/i)).toBeVisible();
+    await expect(page.getByText(/External Audit Anchoring & WORM Checkpoints/i)).toBeVisible();
     await expect(page.getByText(/Webhook Outbox Deliveries/i)).toBeVisible();
     await expect(page.getByText(/Read-Only Pseudonymous Audit Stream/i)).toBeVisible();
   });

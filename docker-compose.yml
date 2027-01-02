@@ -98,6 +98,10 @@ services:
       REDIS_MEMORY_FALLBACK: "false"
       OCR_PII_MASKING_ENABLED: "true"
       FIDUCIARY_SIMULATOR_BASE_URL: http://fiduciary-simulator:8001
+      AUDIT_ANCHOR_PROVIDER: ${AUDIT_ANCHOR_PROVIDER:-local_simulated}
+      AUDIT_ANCHOR_GCS_BUCKET: ${AUDIT_ANCHOR_GCS_BUCKET:-}
+      AUDIT_ANCHOR_GCS_REGION: ${AUDIT_ANCHOR_GCS_REGION:-asia-south1}
+      AUDIT_ANCHOR_BATCH_SIZE: ${AUDIT_ANCHOR_BATCH_SIZE:-1}
     ports:
       - "8000:8000"
     depends_on:
@@ -129,6 +133,10 @@ services:
       REDIS_URL: redis://redis:6379/0
       REDIS_MEMORY_FALLBACK: "false"
       FIDUCIARY_SIMULATOR_BASE_URL: http://fiduciary-simulator:8001
+      AUDIT_ANCHOR_PROVIDER: ${AUDIT_ANCHOR_PROVIDER:-local_simulated}
+      AUDIT_ANCHOR_GCS_BUCKET: ${AUDIT_ANCHOR_GCS_BUCKET:-}
+      AUDIT_ANCHOR_GCS_REGION: ${AUDIT_ANCHOR_GCS_REGION:-asia-south1}
+      AUDIT_ANCHOR_BATCH_SIZE: ${AUDIT_ANCHOR_BATCH_SIZE:-1}
     command: ["python", "-m", "app.worker"]
     depends_on:
       api:

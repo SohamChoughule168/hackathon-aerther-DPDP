@@ -238,13 +238,15 @@ Separate per-fiduciary `OUTBOUND` and `INBOUND` HMAC-SHA-256 `kid` keyrings, A±
 
 Idempotency keys on webhook deliveries and audit events; replay nonces with 600s TTL in Redis/FakeRedis; duplicate delivery rejection; `X-Webhook-Id` uniqueness enforced at the simulator.
 
-### Append-only audit history
+### Append-only audit history & external WORM checkpointing (Phase 5B)
 
-`audit_events` and `consent_notices` are append-only: PostgreSQL `BEFORE UPDATE OR DELETE` triggers raise exceptions, and application role `aether_app` has `SELECT, INSERT` only (no `UPDATE`/`DELETE`). Per-user SHA-256 hash chain with `prev_event_hash` / `event_hash` linkage.
+`audit_events`, `consent_notices`, `audit_hash_roots`, and `audit_checkpoint_leaves` are append-only: PostgreSQL/SQLite `BEFORE UPDATE OR DELETE` triggers raise exceptions, and application role `aether_app` has `SELECT, INSERT` only. Every consent transition joins a deterministic domain-separated global Merkle tree (`aether-merkle-v1`, odd nodes promoted without duplication) and queued `audit_anchor_deliveries`.
+- Default offline/CI mode runs `AUDIT_ANCHOR_PROVIDER=local_simulated` (`SIMULATED_LOCAL`, honestly reporting `external_worm_verified=false`).
+- External cloud adapter **`GcsWormAnchorProvider`** supports pre-provisioned retention-locked **Google Cloud Storage** buckets (`Bucket Lock` / `Locked` Object Retention in configurable Indian region `asia-south1`/`asia-south2`) with `if_generation_match=0`, read-back SHA-256 + generation verification, fail-closed PII manifest checks, and async worker backoff/DLQ without affecting consent withdrawals. See [docs/security/AUDIT_ANCHOR_PROVIDER_ASSESSMENT.md](docs/security/AUDIT_ANCHOR_PROVIDER_ASSESSMENT.md), [docs/security/EXTERNAL_AUDIT_ANCHOR_ARCHITECTURE.md](docs/security/EXTERNAL_AUDIT_ANCHOR_ARCHITECTURE.md), [docs/security/AUDIT_ANCHOR_TRUST_MODEL.md](docs/security/AUDIT_ANCHOR_TRUST_MODEL.md), [docs/security/AUDIT_ANCHOR_OPERATIONS_RUNBOOK.md](docs/security/AUDIT_ANCHOR_OPERATIONS_RUNBOOK.md), and [docs/security/AUDIT_ANCHOR_RECOVERY.md](docs/security/AUDIT_ANCHOR_RECOVERY.md).
 
-### Ed25519 receipts
+### Ed25519 receipts & standalone verification
 
-Every consent transition and export is signed with an Ed25519 receipt (`consent_receipts.ed25519_signature`, `key_id`). Signed checkpoint roots are anchored in `audit_hash_roots` (`SIMULATED_LOCAL` without external WORM in this prototype).
+Every consent decision and checkpoint manifest carries domain-separated Ed25519 signatures with multi-key rotation preservation (`audit_signing_keys`, public keys only). Citizens can verify exports completely offline (or with read-only GCS verification via `--fetch-external`) using [scripts/verify_audit_anchor.py](scripts/verify_audit_anchor.py) with zero web ORM dependencies.
 
 ### Legal retention handling
 
@@ -395,12 +397,12 @@ All checks run on Python 3.12.10, Node 26.13.0, and Windows PowerShell (local ch
 
 | Check | Local Host Result | Notes |
 |-------|-------------------|-------|
-| Backend & security Pytest suite (`services/api/tests`) | **22 passed, 4 skipped, 0 failed** | Passed: OpenAPI, migrations/triggers, vertical slice, Sec 7(a), crypto/DLQ, provider registry, Gemini SDK retry/circuit-breaker/Terms mocks, fail-closed Redis/OCR, `/api/ready` & RBAC; Skipped: live PG16/Redis7 binaries & opt-in live Gemini |
-| Ruff lint (`services/api` + `services/fiduciary-simulator`) | **passed** | `0` syntax/undefined-name errors |
+| Backend & security Pytest suite (`services/api/tests`) | **27 passed, 5 skipped, 0 failed** | Passed: Phase 5B Merkle/GCS mocks/CLI verifier/key rotation/DLQ, Phase 5A Gemini SDK mocks/Terms/circuit breaker, OpenAPI, Alembic `0004`, triggers, Sec 7(a), crypto, RBAC; Skipped: live PG16 (2), live Redis 7 (1), opt-in live Gemini (1), opt-in live GCS WORM bucket (1) |
+| Ruff lint (`services/api`, `services/fiduciary-simulator`, `scripts/verify_audit_anchor.py`) | **passed** | `0` syntax/lint errors |
 | PostgreSQL 16 (`SKIP LOCKED`, role isolation) & live Redis 7 / Tesseract | Explicitly **SKIPPED** on Windows host (`docker`/`psql`/`redis`/`tesseract` absent) | Verified green in GitHub CI (`postgres-redis-ocr-integration` & `docker-compose-e2e`) |
 | Citizen & Admin builds (`npm run typecheck`, `npm run build`) | **passed** | `7` Citizen routes (`7/7` build steps), `4` Admin routes (`5/5` build steps) |
-| OpenAPI 3.1 semantic validation (`scripts/validate_openapi.py`) | **passed** | `29` paths, `35` schemas, `50` `$ref`s |
-| Playwright E2E + `@axe-core/playwright` WCAG 2.2 AA | **2 passed** | Live 4-service standalone suite |
+| OpenAPI 3.1 semantic validation (`scripts/validate_openapi.py`) | **passed** | `37` paths, `40` schemas, `55` `$ref`s |
+| Playwright E2E + `@axe-core/playwright` WCAG 2.2 AA | **2 passed** | Live 4-service standalone suite incl. Screen 4 Merkle proof modal & Admin Anchors UI |
 
 ### Test commands
 
@@ -421,14 +423,16 @@ Push-Location apps\\admin-web; npm run typecheck; npm run build; Pop-Location
 Push-Location apps\\citizen-web
 npx playwright test
 Pop-Location
+# 5. Standalone offline audit proof verifier (zero ORM dependencies)
+python scripts\\verify_audit_anchor.py --bundle .\\exported-audit.json
 ```
 
 ### Environment limitations
 
 - Live container parity (PostgreSQL 16 `SKIP LOCKED` + least-privilege roles, Redis 7 AOF persistence/replay, Tesseract OCR `eng+hin+mar`, and 8-container Docker Compose Playwright E2E) is validated via `.github/workflows/ci.yml` on GitHub Actions `ubuntu-latest`; local Windows hosts lacking Docker/PostgreSQL/Redis binaries execute via SQLite + `FakeRedis`.
 - External live Gemini API calls remain disabled by default under the mandatory Terms suitability gate (`GEMINI_CITIZEN_WORKFLOW_APPROVED=false`, `GEMINI_ENABLED=false`, `AI_DPA_VERIFIED=false`, `GEMINI_API_KEY` unset) — AI scanner runs cleanly in offline `synthetic_demo_offline` mode.
+- External live GCS WORM anchoring remains disabled by default (`AUDIT_ANCHOR_PROVIDER=local_simulated`, `AUDIT_ANCHOR_GCS_BUCKET` unset) — checkpoints operate cleanly in `SIMULATED_LOCAL` mode until an operator pre-provisions a retention-locked GCS bucket (`AETHER_RUN_LIVE_GCS_ANCHOR_TEST=1`).
 - Playwright requires the four live services to be running (either via `docker compose up` or `scripts/run_live_e2e.ps1`).
-- Production external WORM ledger anchoring beyond local simulated checkpoints remains out of scope for this hackathon prototype.
 
 ---
 
@@ -472,9 +476,10 @@ packages/
 infra/
   postgres/init/  # PostgreSQL 16 least-privilege role bootstrap (`01_roles_and_schemas.sh`)
 scripts/
-  generate_dev_env.py   # Cryptographic local `.env` generator (Ed25519 + secrets)
-  validate_openapi.py   # OpenAPI 3.1 validation
-  run_live_e2e.ps1      # Live multi-service E2E orchestration
+  generate_dev_env.py    # Cryptographic local `.env` generator (Ed25519 + secrets)
+  validate_openapi.py    # OpenAPI 3.1 validation
+  verify_audit_anchor.py # Standalone zero-ORM offline/external WORM proof verifier
+  run_live_e2e.ps1       # Live multi-service E2E orchestration
 docs/             # Architecture, product, security, runbooks, & Phase 4 report
 .github/
   workflows/ci.yml # GitHub Actions CI

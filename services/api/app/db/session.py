@@ -104,6 +104,20 @@ def sync_sqlite_append_only_triggers(conn) -> None:
             SELECT RAISE(ABORT, 'consent_notices is append-only under DPDP Rule 4 immutability controls');
         END;
         """,
+        """
+        CREATE TRIGGER IF NOT EXISTS trg_audit_checkpoint_leaves_no_update
+        BEFORE UPDATE ON audit_checkpoint_leaves
+        BEGIN
+            SELECT RAISE(ABORT, 'audit_checkpoint_leaves is append-only under DPDP Rule 4 immutability controls');
+        END;
+        """,
+        """
+        CREATE TRIGGER IF NOT EXISTS trg_audit_checkpoint_leaves_no_delete
+        BEFORE DELETE ON audit_checkpoint_leaves
+        BEGIN
+            SELECT RAISE(ABORT, 'audit_checkpoint_leaves is append-only under DPDP Rule 4 immutability controls');
+        END;
+        """,
     )
     for stmt in statements:
         conn.execute(text(stmt))

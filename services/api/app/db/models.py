@@ -316,11 +316,117 @@ class AuditHashRoot(Base):
     key_id: Mapped[str] = mapped_column(String(64), nullable=False)
     signature_b64: Mapped[str] = mapped_column(Text, nullable=False)
     anchor_uri: Mapped[str] = mapped_column(String(255), nullable=False)
-    anchor_mode: Mapped[str] = mapped_column(String(24), nullable=False, default="SIMULATED_LOCAL")
+    anchor_mode: Mapped[str] = mapped_column(String(32), nullable=False, default="SIMULATED_LOCAL")
+    checkpoint_seq: Mapped[int | None] = mapped_column(Integer, unique=True, nullable=True)
+    prev_checkpoint_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    manifest_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    merkle_construction_version: Mapped[str] = mapped_column(
+        String(32), nullable=False, default="aether-merkle-v1"
+    )
+    manifest_json: Mapped[dict[str, Any] | None] = mapped_column(JSON_TYPE, nullable=True)
+    from_global_seq: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    to_global_seq: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    retention_mode: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    retention_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     anchored_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
 
     __table_args__ = (
         Index("idx_audit_hash_roots_user", "user_id", "anchored_at"),
+        Index("idx_audit_hash_roots_seq", "checkpoint_seq"),
+    )
+
+
+class AuditChainState(Base):
+    __tablename__ = "audit_chain_state"
+
+    id: Mapped[str] = mapped_column(String(24), primary_key=True, default="global")
+    last_checkpoint_seq: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    last_checkpoint_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    last_global_seq: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now, onupdate=utc_now)
+
+
+class AuditCheckpointLeaf(Base):
+    __tablename__ = "audit_checkpoint_leaves"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid_str)
+    root_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("audit_hash_roots.id", ondelete="RESTRICT"), nullable=False
+    )
+    audit_event_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("audit_events.id", ondelete="RESTRICT"), unique=True, nullable=False
+    )
+    user_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="RESTRICT"), nullable=False
+    )
+    user_chain_seq: Mapped[int] = mapped_column(Integer, nullable=False)
+    global_seq: Mapped[int] = mapped_column(Integer, unique=True, nullable=False)
+    leaf_index: Mapped[int] = mapped_column(Integer, nullable=False)
+    leaf_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
+
+    __table_args__ = (
+        UniqueConstraint("root_id", "leaf_index", name="uq_checkpoint_leaf_index"),
+        Index("idx_checkpoint_leaves_user", "user_id", "global_seq"),
+    )
+
+
+class AuditAnchorDelivery(Base):
+    __tablename__ = "audit_anchor_deliveries"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid_str)
+    root_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("audit_hash_roots.id", ondelete="RESTRICT"), unique=True, nullable=False
+    )
+    checkpoint_seq: Mapped[int] = mapped_column(Integer, unique=True, nullable=False)
+    provider_name: Mapped[str] = mapped_column(String(32), nullable=False, default="local_simulated")
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default="SIMULATED_LOCAL")
+    bucket_name: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    object_key: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    object_generation: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    object_metageneration: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    retention_mode: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    retention_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    attempt_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    max_attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=5)
+    next_retry_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
+    last_http_status: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    last_error_code: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    last_error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    provider_metadata: Mapped[dict[str, Any] | None] = mapped_column(JSON_TYPE, nullable=True)
+    verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now, onupdate=utc_now)
+
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('SIMULATED_LOCAL', 'EXTERNAL_WORM_PENDING', 'EXTERNAL_WORM_CLAIMED', 'EXTERNAL_WORM_VERIFIED', 'ANCHOR_FAILED', 'ANCHOR_VERIFICATION_FAILED')",
+            name="ck_anchor_delivery_status",
+        ),
+        Index("idx_anchor_deliveries_poll", "status", "next_retry_at"),
+    )
+
+
+class AuditSigningKey(Base):
+    __tablename__ = "audit_signing_keys"
+
+    kid: Mapped[str] = mapped_column(String(64), primary_key=True)
+    algorithm: Mapped[str] = mapped_column(String(24), nullable=False, default="Ed25519")
+    public_key_b64: Mapped[str] = mapped_column(Text, nullable=False)
+    signer_type: Mapped[str] = mapped_column(String(32), nullable=False, default="LOCAL_ED25519_SOFTWARE")
+    trust_level: Mapped[str] = mapped_column(String(48), nullable=False, default="ENV_MANAGED_ED25519")
+    status: Mapped[str] = mapped_column(String(24), nullable=False, default="ACTIVE")
+    activated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
+    valid_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    retired_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    revocation_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('ACTIVE', 'RETIRED_VERIFY_ONLY', 'REVOKED')",
+            name="ck_audit_signing_key_status",
+        ),
     )
 
 

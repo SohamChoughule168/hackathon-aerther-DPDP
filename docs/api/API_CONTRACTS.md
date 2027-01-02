@@ -177,8 +177,16 @@ All `4xx`/`5xx` responses return strict JSON with zero stack traces, SQL strings
 | `/api/consents/delete-request` | `POST` | Screen 2 | Separate erasure request flow; enforces `WITHDRAWN` precondition and `LEGAL_HOLD_ACTIVE` block (`422`) |
 | `/api/audit/history/{user_id}` | `GET` | Screen 4 | Paginated timeline JSON (`?page=1&limit=20&fiduciary=reliance&status=ACKNOWLEDGED`) |
 | `/api/audit/receipts/{receipt_id}/verify` | `GET` | Screen 4 | Recomputes canonical payload hash & verifies Ed25519 signature + audit hash-chain link |
-| `/api/audit/verify-chain/{user_id}` | `GET` | Screen 4 | Walks all `audit_events` for user verifying continuous `prev_event_hash -> event_hash` chain AND anchored `audit_hash_roots` proof |
+| `/api/audit/verify-chain/{user_id}` | `GET` | Screen 4 | Walks all `audit_events` for user verifying continuous `prev_event_hash -> event_hash` chain, Merkle proof, and external WORM anchor status |
 | `/api/audit/roots/{user_id}` | `GET` | Screen 4 / External Anchor | Returns signed `audit_hash_roots` checkpoints & external WORM anchor refs for independent verification |
+| `/api/audit/checkpoints` | `GET` | Screen 4 | Lists global Merkle checkpoints covering the citizen's events |
+| `/api/audit/checkpoints/{checkpoint_id}` | `GET` | Screen 4 | Retrieves full signed manifest, delivery status, object generation, and WORM retention details |
+| `/api/audit/checkpoints/{checkpoint_id}/verify` | `POST` | Screen 4 | Verifies manifest digest, Ed25519 signature (historical keys), checkpoint link, and optional external read-back (`?verify_external=true`) |
+| `/api/audit/events/{audit_event_id}/proof` | `GET` | Screen 4 | Retrieves self-contained domain-separated Merkle inclusion proof and signed manifest bundle for one event |
+| `/api/audit/anchor/health` | `GET` | Screen 4 | Returns non-secret external anchoring configuration check, active key ID/trust level, and pending/verified counts |
+| `/api/admin/audit/anchors` | `GET` | Admin Web (`supporting`) | Monitors external WORM anchor provider, region, key lifecycle, and checkpoint delivery table (zero raw PII) |
+| `/api/admin/audit/anchors/seal` | `POST` | Admin Web (`AUDITOR/ADMIN`) | Seals un-checkpointed events into the next global Merkle checkpoint |
+| `/api/admin/audit/anchors/{delivery_id}/retry` | `POST` | Admin Web (`AUDITOR/ADMIN`) | Safely retries failed or verification-failed external WORM checkpoint deliveries |
 | `/api/notices/{notice_version_id}` | `GET` | Screen 4 / Audit Viewer | Retrieves full immutable 7-year versioned `consent_notices` record accompanying/preceding a consent action |
 | `/api/notice/analyses/{user_id}` | `GET` | Screen 3 | Lists recent non-PII AI scan draft cards for the citizen |
 | `/api/webhooks/fiduciary-ack` | `POST` | Fiduciary Simulator | Receives asynchronous HMAC-signed ACK callbacks (verified via `(fiduciary_slug, INBOUND, kid)`); finalizes `WITHDRAWN`/`STOPPED` or `SIMULATED_DELETED` |

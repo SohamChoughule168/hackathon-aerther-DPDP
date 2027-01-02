@@ -381,6 +381,11 @@ class AuditTimelineItem(BaseModel):
     audit_event_id: str
     user_id: str
     user_chain_seq: int
+    global_seq: int | None = None
+    checkpoint_id: str | None = None
+    checkpoint_seq: int | None = None
+    anchor_status: str = "SIMULATED_LOCAL"
+    external_worm_verified: bool = False
     fiduciary_slug: str
     user_consent_id: str | None = None
     transferee_fiduciary_slug: str | None = None
@@ -417,13 +422,27 @@ class AuditHistoryResponse(BaseModel):
 class AuditHashRoot(BaseModel):
     root_id: str
     anchor_scope: Literal["PER_USER", "GLOBAL_MERKLE"]
+    checkpoint_seq: int | None = None
     max_user_chain_seq: int
     merkle_or_chain_root: str
+    merkle_construction_version: str = "aether-merkle-v1"
+    manifest_sha256: str | None = None
+    prev_checkpoint_hash: str | None = None
+    from_global_seq: int | None = None
+    to_global_seq: int | None = None
     event_count: int
     ed25519_anchor_signature: str
     key_id: str
     external_anchor_ref: str | None = None
     anchor_mode: str = "SIMULATED_LOCAL"
+    provider_name: str = "local_simulated"
+    object_key: str | None = None
+    object_generation: str | None = None
+    retention_mode: str | None = None
+    retention_expires_at: datetime | None = None
+    external_worm_verified: bool = False
+    worm_retention_verified: bool = False
+    last_error_code: str | None = None
     anchored_at: datetime
 
 
@@ -433,6 +452,9 @@ class ReceiptVerificationResponse(BaseModel):
     signature_valid: bool
     hash_chain_valid: bool
     anchor_verified: bool
+    anchor_status: str = "SIMULATED_LOCAL"
+    external_worm_verified: bool = False
+    worm_retention_verified: bool = False
     verified_at: datetime
     scope_notice: str
 
@@ -444,13 +466,117 @@ class ChainVerificationResponse(BaseModel):
     latest_chain_seq: int
     latest_event_hash: str | None = None
     anchor_verified: bool
+    anchor_status: str = "SIMULATED_LOCAL"
+    external_worm_verified: bool = False
+    worm_retention_verified: bool = False
     latest_root: AuditHashRoot | None = None
     verified_at: datetime
     scope_notice: str
 
 
+class MerkleProofStep(BaseModel):
+    position: Literal["left", "right"]
+    sibling_hash: str
+
+
+class MerkleProofBundle(BaseModel):
+    audit_event_id: str
+    checkpoint_id: str
+    checkpoint_seq: int | None = None
+    user_id: str
+    user_chain_seq: int
+    global_seq: int
+    event_hash: str
+    leaf_index: int
+    total_leaves: int
+    leaf_hash: str
+    merkle_root: str
+    merkle_construction_version: str
+    proof_steps: list[MerkleProofStep]
+    merkle_proof_valid: bool
+    signature_valid: bool
+    key_id: str
+    public_key_b64: str
+    signature_b64: str
+    manifest: dict[str, Any] | None = None
+    manifest_sha256: str | None = None
+    anchor_status: str
+    external_worm_verified: bool
+    worm_retention_verified: bool
+    provider_name: str
+    bucket_name: str | None = None
+    object_key: str | None = None
+    object_generation: str | None = None
+    retention_mode: str | None = None
+    retention_expires_at: str | None = None
+    external_anchor_ref: str | None = None
+
+
+class AnchorCheckpointDetail(BaseModel):
+    root_id: str
+    checkpoint_seq: int | None = None
+    merkle_root: str
+    manifest_sha256: str | None = None
+    prev_checkpoint_hash: str | None = None
+    merkle_construction_version: str
+    event_count: int
+    from_global_seq: int | None = None
+    to_global_seq: int | None = None
+    key_id: str
+    signature_b64: str
+    manifest: dict[str, Any] | None = None
+    delivery_id: str | None = None
+    provider_name: str
+    status: str
+    bucket_name: str | None = None
+    object_key: str | None = None
+    object_generation: str | None = None
+    retention_mode: str | None = None
+    retention_expires_at: datetime | None = None
+    attempt_count: int = 0
+    max_attempts: int = 5
+    last_error_code: str | None = None
+    last_error_message: str | None = None
+    external_worm_verified: bool = False
+    worm_retention_verified: bool = False
+    anchored_at: datetime
+    verified_at: datetime | None = None
+
+
+class AnchorVerifyResponse(BaseModel):
+    checkpoint_id: str
+    checkpoint_seq: int
+    signature_valid: bool
+    manifest_valid: bool
+    chain_link_valid: bool
+    external_object_verified: bool
+    worm_retention_verified: bool
+    anchor_status: str
+    overall_verification_status: str
+    failure_reason: str | None = None
+    verified_at: datetime
+
+
+class AnchorHealthResponse(BaseModel):
+    provider_name: str
+    environment: str
+    region: str
+    require_locked_retention: bool
+    min_retention_days: int
+    external_worm_configured: bool
+    config_valid: bool
+    validation_error: str | None = None
+    active_key_id: str
+    signer_trust_level: str
+    latest_checkpoint_seq: int
+    pending_count: int
+    failed_count: int
+    verified_external_count: int
+    simulated_count: int
+
+
 class AuditExportJson(BaseModel):
-    export_version: str = "2.1.0"
+    export_version: str = "2.2.0"
     generated_at: datetime
     user_id: str
     display_alias: str
@@ -459,8 +585,12 @@ class AuditExportJson(BaseModel):
     what_this_proves: list[str]
     what_this_does_not_prove: list[str]
     receipt_public_keys: dict[str, str]
+    signing_keys_metadata: dict[str, Any] = Field(default_factory=dict)
     anchor_proof: AuditHashRoot | None = None
     chain_verification: ChainVerificationResponse
+    checkpoint_manifests: list[dict[str, Any]] = Field(default_factory=list)
+    anchor_deliveries: list[dict[str, Any]] = Field(default_factory=list)
+    merkle_proofs: dict[str, MerkleProofBundle] = Field(default_factory=dict)
     notices: dict[str, NoticeRecord]
     consents_snapshot: list[dict[str, Any]]
     audit_events: list[AuditTimelineItem]

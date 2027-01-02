@@ -473,6 +473,110 @@ paths:
         "403":
           $ref: "#/components/responses/ForbiddenError"
 
+  /api/audit/checkpoints:
+    get:
+      tags: [Audit & Exports]
+      summary: List global Merkle checkpoints covering authenticated citizen's events
+      security: [{ citizenCookieAuth: [] }, { citizenBearerAuth: [] }]
+      responses:
+        "200":
+          description: List of global Merkle checkpoint manifests and external anchor status
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  checkpoints:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/AnchorCheckpointDetail"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+
+  /api/audit/checkpoints/{checkpoint_id}:
+    get:
+      tags: [Audit & Exports]
+      summary: Retrieve full checkpoint manifest, delivery state, and WORM retention details
+      security: [{ citizenCookieAuth: [] }, { citizenBearerAuth: [] }]
+      parameters:
+        - name: checkpoint_id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Detailed checkpoint manifest and anchor status
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AnchorCheckpointDetail"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+        "404":
+          $ref: "#/components/responses/NotFoundError"
+
+  /api/audit/checkpoints/{checkpoint_id}/verify:
+    post:
+      tags: [Audit & Exports]
+      summary: Verify manifest digest, Ed25519 signature, checkpoint chain link, and optional external object read-back
+      security: [{ citizenCookieAuth: [] }, { citizenBearerAuth: [] }]
+      parameters:
+        - name: checkpoint_id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - name: verify_external
+          in: query
+          schema: { type: boolean, default: false }
+      responses:
+        "200":
+          description: Honest verification status across cryptographic and external WORM checks
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AnchorVerifyResponse"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+        "404":
+          $ref: "#/components/responses/NotFoundError"
+
+  /api/audit/events/{audit_event_id}/proof:
+    get:
+      tags: [Audit & Exports]
+      summary: Retrieve self-contained Merkle inclusion proof for a citizen audit event
+      security: [{ citizenCookieAuth: [] }, { citizenBearerAuth: [] }]
+      parameters:
+        - name: audit_event_id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Complete domain-separated Merkle inclusion proof and signed manifest bundle
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MerkleProofBundle"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+        "404":
+          $ref: "#/components/responses/NotFoundError"
+
+  /api/audit/anchor/health:
+    get:
+      tags: [Audit & Exports]
+      summary: Inspect non-secret external WORM anchor configuration and checkpoint queue health
+      security: [{ citizenCookieAuth: [] }, { citizenBearerAuth: [] }]
+      responses:
+        "200":
+          description: External anchor health summary
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AnchorHealthResponse"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+
   /api/notices/{notice_version_id}:
     get:
       tags: [Audit & Exports]
@@ -646,6 +750,53 @@ paths:
       responses:
         "200":
           description: Pseudonymous audit events list
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+
+  /api/admin/audit/anchors:
+    get:
+      tags: [Admin Console (Supporting)]
+      summary: Inspect external WORM anchoring health, signing keys, and delivery attempts (zero raw PII)
+      description: Allowed roles — DPO_VIEWER, AUDITOR, ADMIN.
+      security: [{ adminCookieAuth: [] }, { adminBearerAuth: [] }]
+      responses:
+        "200":
+          description: Non-PII audit anchor monitoring telemetry
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+
+  /api/admin/audit/anchors/seal:
+    post:
+      tags: [Admin Console (Supporting)]
+      summary: Seal pending un-checkpointed audit events into the next global Merkle checkpoint
+      description: Allowed roles — AUDITOR, ADMIN.
+      security: [{ adminCookieAuth: [] }, { adminBearerAuth: [] }]
+      responses:
+        "202":
+          description: Checkpoint sealed and queued (or SIMULATED_LOCAL written)
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "403":
+          $ref: "#/components/responses/ForbiddenError"
+
+  /api/admin/audit/anchors/{delivery_id}/retry:
+    post:
+      tags: [Admin Console (Supporting)]
+      summary: Re-queue a failed or verification-failed external WORM checkpoint delivery
+      description: Allowed roles — AUDITOR, ADMIN.
+      security: [{ adminCookieAuth: [] }, { adminBearerAuth: [] }]
+      parameters:
+        - name: delivery_id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "202":
+          description: Anchor delivery re-queued safely
         "401":
           $ref: "#/components/responses/UnauthorizedError"
         "403":
@@ -1079,25 +1230,161 @@ components:
       properties:
         root_id: { type: string, format: uuid }
         anchor_scope: { type: string, enum: [PER_USER, GLOBAL_MERKLE] }
+        checkpoint_seq: { type: [integer, "null"] }
         max_user_chain_seq: { type: integer }
         merkle_or_chain_root: { type: string }
+        merkle_construction_version: { type: string }
+        manifest_sha256: { type: [string, "null"] }
+        prev_checkpoint_hash: { type: [string, "null"] }
+        from_global_seq: { type: [integer, "null"] }
+        to_global_seq: { type: [integer, "null"] }
         event_count: { type: integer }
         ed25519_anchor_signature: { type: string }
         key_id: { type: string }
         external_anchor_ref: { type: [string, "null"] }
+        anchor_mode: { type: string }
+        provider_name: { type: string }
+        object_key: { type: [string, "null"] }
+        object_generation: { type: [string, "null"] }
+        retention_mode: { type: [string, "null"] }
+        retention_expires_at: { type: [string, "null"], format: date-time }
+        external_worm_verified: { type: boolean }
+        worm_retention_verified: { type: boolean }
+        last_error_code: { type: [string, "null"] }
         anchored_at: { type: string, format: date-time }
 
     ChainVerificationResponse:
       type: object
-      required: [user_id, total_events, chain_integrity_verified, anchor_verified, verified_at]
+      required: [user_id, chain_valid, event_count, latest_chain_seq, anchor_verified, anchor_status, external_worm_verified, worm_retention_verified, verified_at, scope_notice]
       properties:
         user_id: { type: string, format: uuid }
-        total_events: { type: integer }
-        chain_integrity_verified: { type: boolean }
+        chain_valid: { type: boolean }
+        event_count: { type: integer }
+        latest_chain_seq: { type: integer }
+        latest_event_hash: { type: [string, "null"] }
         anchor_verified: { type: boolean }
-        latest_anchor_root: { $ref: "#/components/schemas/AuditHashRoot" }
-        broken_at_user_chain_seq: { type: [integer, "null"] }
+        anchor_status: { type: string }
+        external_worm_verified: { type: boolean }
+        worm_retention_verified: { type: boolean }
+        latest_root:
+          oneOf:
+            - { $ref: "#/components/schemas/AuditHashRoot" }
+            - { type: "null" }
         verified_at: { type: string, format: date-time }
+        scope_notice: { type: string }
+
+    MerkleProofStep:
+      type: object
+      required: [position, sibling_hash]
+      properties:
+        position: { type: string, enum: [left, right] }
+        sibling_hash: { type: string }
+
+    MerkleProofBundle:
+      type: object
+      required: [audit_event_id, checkpoint_id, user_id, user_chain_seq, global_seq, event_hash, leaf_index, total_leaves, leaf_hash, merkle_root, merkle_construction_version, proof_steps, merkle_proof_valid, signature_valid, key_id, public_key_b64, signature_b64, anchor_status, external_worm_verified, worm_retention_verified, provider_name]
+      properties:
+        audit_event_id: { type: string, format: uuid }
+        checkpoint_id: { type: string, format: uuid }
+        checkpoint_seq: { type: [integer, "null"] }
+        user_id: { type: string, format: uuid }
+        user_chain_seq: { type: integer }
+        global_seq: { type: integer }
+        event_hash: { type: string }
+        leaf_index: { type: integer }
+        total_leaves: { type: integer }
+        leaf_hash: { type: string }
+        merkle_root: { type: string }
+        merkle_construction_version: { type: string }
+        proof_steps:
+          type: array
+          items: { $ref: "#/components/schemas/MerkleProofStep" }
+        merkle_proof_valid: { type: boolean }
+        signature_valid: { type: boolean }
+        key_id: { type: string }
+        public_key_b64: { type: string }
+        signature_b64: { type: string }
+        manifest: { type: [object, "null"] }
+        manifest_sha256: { type: [string, "null"] }
+        anchor_status: { type: string }
+        external_worm_verified: { type: boolean }
+        worm_retention_verified: { type: boolean }
+        provider_name: { type: string }
+        bucket_name: { type: [string, "null"] }
+        object_key: { type: [string, "null"] }
+        object_generation: { type: [string, "null"] }
+        retention_mode: { type: [string, "null"] }
+        retention_expires_at: { type: [string, "null"] }
+        external_anchor_ref: { type: [string, "null"] }
+
+    AnchorCheckpointDetail:
+      type: object
+      required: [root_id, merkle_root, merkle_construction_version, event_count, key_id, signature_b64, provider_name, status, attempt_count, max_attempts, external_worm_verified, worm_retention_verified, anchored_at]
+      properties:
+        root_id: { type: string, format: uuid }
+        checkpoint_seq: { type: [integer, "null"] }
+        merkle_root: { type: string }
+        manifest_sha256: { type: [string, "null"] }
+        prev_checkpoint_hash: { type: [string, "null"] }
+        merkle_construction_version: { type: string }
+        event_count: { type: integer }
+        from_global_seq: { type: [integer, "null"] }
+        to_global_seq: { type: [integer, "null"] }
+        key_id: { type: string }
+        signature_b64: { type: string }
+        manifest: { type: [object, "null"] }
+        delivery_id: { type: [string, "null"] }
+        provider_name: { type: string }
+        status: { type: string }
+        bucket_name: { type: [string, "null"] }
+        object_key: { type: [string, "null"] }
+        object_generation: { type: [string, "null"] }
+        retention_mode: { type: [string, "null"] }
+        retention_expires_at: { type: [string, "null"], format: date-time }
+        attempt_count: { type: integer }
+        max_attempts: { type: integer }
+        last_error_code: { type: [string, "null"] }
+        last_error_message: { type: [string, "null"] }
+        external_worm_verified: { type: boolean }
+        worm_retention_verified: { type: boolean }
+        anchored_at: { type: string, format: date-time }
+        verified_at: { type: [string, "null"], format: date-time }
+
+    AnchorVerifyResponse:
+      type: object
+      required: [checkpoint_id, checkpoint_seq, signature_valid, manifest_valid, chain_link_valid, external_object_verified, worm_retention_verified, anchor_status, overall_verification_status, verified_at]
+      properties:
+        checkpoint_id: { type: string, format: uuid }
+        checkpoint_seq: { type: integer }
+        signature_valid: { type: boolean }
+        manifest_valid: { type: boolean }
+        chain_link_valid: { type: boolean }
+        external_object_verified: { type: boolean }
+        worm_retention_verified: { type: boolean }
+        anchor_status: { type: string }
+        overall_verification_status: { type: string }
+        failure_reason: { type: [string, "null"] }
+        verified_at: { type: string, format: date-time }
+
+    AnchorHealthResponse:
+      type: object
+      required: [provider_name, environment, region, require_locked_retention, min_retention_days, external_worm_configured, config_valid, active_key_id, signer_trust_level, latest_checkpoint_seq, pending_count, failed_count, verified_external_count, simulated_count]
+      properties:
+        provider_name: { type: string }
+        environment: { type: string }
+        region: { type: string }
+        require_locked_retention: { type: boolean }
+        min_retention_days: { type: integer }
+        external_worm_configured: { type: boolean }
+        config_valid: { type: boolean }
+        validation_error: { type: [string, "null"] }
+        active_key_id: { type: string }
+        signer_trust_level: { type: string }
+        latest_checkpoint_seq: { type: integer }
+        pending_count: { type: integer }
+        failed_count: { type: integer }
+        verified_external_count: { type: integer }
+        simulated_count: { type: integer }
 
     ConsentToggleResponse:
       type: object
@@ -1217,16 +1504,21 @@ components:
 
     AuditTimelineItem:
       type: object
-      required: [audit_event_id, user_id, user_chain_seq, fiduciary_slug, user_consent_id, correlation_id, idempotency_key, action, processing_basis, legitimate_use_subground, service_criticality, retention_constraint, notice_snapshot_hash, before_state, after_state, webhook_status, event_hash, prev_event_hash, created_at]
+      required: [audit_event_id, user_id, user_chain_seq, fiduciary_slug, correlation_id, action, processing_basis, legitimate_use_subground, service_criticality, retention_constraint, notice_snapshot_hash, after_state, webhook_status, event_hash, prev_event_hash, created_at]
       properties:
         audit_event_id: { type: string, format: uuid }
         user_id: { type: string, format: uuid }
         user_chain_seq: { type: integer }
+        global_seq: { type: [integer, "null"] }
+        checkpoint_id: { type: [string, "null"], format: uuid }
+        checkpoint_seq: { type: [integer, "null"] }
+        anchor_status: { type: string }
+        external_worm_verified: { type: boolean }
         fiduciary_slug: { type: string }
-        user_consent_id: { type: string, format: uuid }
+        user_consent_id: { type: [string, "null"], format: uuid }
         transferee_fiduciary_slug: { type: [string, "null"] }
         correlation_id: { type: string, format: uuid }
-        idempotency_key: { type: string }
+        idempotency_key: { type: [string, "null"] }
         action: { type: string }
         processing_basis: { $ref: "#/components/schemas/ProcessingBasis" }
         legitimate_use_subground: { $ref: "#/components/schemas/LegitimateUseSubground" }
@@ -1236,7 +1528,7 @@ components:
         notice_version_id: { type: [string, "null"], format: uuid }
         notice_snapshot_hash: { type: string }
         sharing_metadata: { type: [object, "null"] }
-        before_state: { type: object }
+        before_state: { type: [object, "null"] }
         after_state: { type: object }
         webhook_status: { $ref: "#/components/schemas/WebhookStatus" }
         simulator_tx_ref: { type: [string, "null"] }
@@ -1260,41 +1552,63 @@ components:
 
     AuditExportJson:
       type: object
-      required: [export_metadata, chain_integrity_verified, anchor_verified, receipt_public_keys, notices, events]
+      required: [export_version, generated_at, user_id, display_alias, is_simulated_environment, is_registered_consent_manager, what_this_proves, what_this_does_not_prove, receipt_public_keys, chain_verification, notices, consents_snapshot, audit_events]
       properties:
-        export_metadata:
-          type: object
-          properties:
-            generated_at: { type: string, format: date-time }
-            is_registered_consent_manager: { type: boolean, const: false }
-            what_this_proves: { type: array, items: { type: string } }
-            what_this_does_not_prove: { type: array, items: { type: string } }
-        chain_integrity_verified: { type: boolean }
-        anchor_verified: { type: boolean }
-        anchor_proof: { $ref: "#/components/schemas/AuditHashRoot" }
+        export_version: { type: string }
+        generated_at: { type: string, format: date-time }
+        user_id: { type: string, format: uuid }
+        display_alias: { type: string }
+        is_simulated_environment: { type: boolean, const: true }
+        is_registered_consent_manager: { type: boolean, const: false }
+        what_this_proves: { type: array, items: { type: string } }
+        what_this_does_not_prove: { type: array, items: { type: string } }
         receipt_public_keys:
           type: object
           additionalProperties:
             type: string
           description: Map of Ed25519 key_id to public key for multi-key offline verification
+        signing_keys_metadata:
+          type: object
+          additionalProperties: true
+        anchor_proof:
+          oneOf:
+            - { $ref: "#/components/schemas/AuditHashRoot" }
+            - { type: "null" }
+        chain_verification: { $ref: "#/components/schemas/ChainVerificationResponse" }
+        checkpoint_manifests:
+          type: array
+          items: { type: object }
+        anchor_deliveries:
+          type: array
+          items: { type: object }
+        merkle_proofs:
+          type: object
+          additionalProperties:
+            $ref: "#/components/schemas/MerkleProofBundle"
         notices:
           type: object
           additionalProperties:
             $ref: "#/components/schemas/NoticeRecord"
           description: Full retrievable 7-year versioned consent_notices records referenced by events (Rule 4 Item 3(b))
-        events:
+        consents_snapshot:
+          type: array
+          items: { type: object }
+        audit_events:
           type: array
           items: { $ref: "#/components/schemas/AuditTimelineItem" }
 
     ReceiptVerificationResponse:
       type: object
-      required: [receipt_id, receipt_ref, signature_valid, hash_chain_valid, anchor_verified, verified_at, scope_notice]
+      required: [receipt_id, receipt_ref, signature_valid, hash_chain_valid, anchor_verified, anchor_status, external_worm_verified, worm_retention_verified, verified_at, scope_notice]
       properties:
         receipt_id: { type: string, format: uuid }
         receipt_ref: { type: string }
         signature_valid: { type: boolean }
         hash_chain_valid: { type: boolean }
-        anchor_verified: { type: boolean, description: "Independent audit_hash_roots checkpoint verification result covering this receipt's event seq" }
+        anchor_verified: { type: boolean, description: "Merkle checkpoint signature and chain verification status" }
+        anchor_status: { type: string }
+        external_worm_verified: { type: boolean }
+        worm_retention_verified: { type: boolean }
         verified_at: { type: string, format: date-time }
         scope_notice: { type: string }
 

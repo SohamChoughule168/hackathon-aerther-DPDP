@@ -1,4 +1,4 @@
-"""Dedicated outbox worker using SELECT ... FOR UPDATE SKIP LOCKED and Redis heartbeats."""
+"""Dedicated background worker running transactional webhook outbox + async WORM audit anchoring."""
 from __future__ import annotations
 
 import asyncio
@@ -11,6 +11,8 @@ from app.core.config import get_settings
 from app.core.logging import configure_logging
 from app.core.security import SecurityStore
 from app.db.session import DatabaseManager
+from app.modules.audit.anchor_provider import build_anchor_provider
+from app.modules.audit.service import run_audit_anchor_cycle
 from app.modules.webhooks.service import run_outbox_cycle
 
 
@@ -21,6 +23,7 @@ async def run_worker() -> None:
     settings = get_settings()
     mgr = DatabaseManager(settings)
     sec_store = SecurityStore(settings)
+    anchor_provider = build_anchor_provider(settings)
     await sec_store.startup()
 
     worker_id = f"{socket.gethostname()}:{os.getpid()}"
@@ -35,24 +38,39 @@ async def run_worker() -> None:
             except NotImplementedError:
                 pass
 
-    logger.info("Outbox worker starting id=%s", worker_id)
+    logger.info(
+        "Outbox & audit anchor worker starting id=%s anchor_provider=%s",
+        worker_id,
+        anchor_provider.provider_name,
+    )
     try:
         while not stop_event.is_set():
             try:
                 processed = await run_outbox_cycle(
                     mgr.session_factory, settings=settings, batch_size=10
                 )
-                if processed:
-                    logger.info("Outbox worker processed count=%d", processed)
+                anchored = await run_audit_anchor_cycle(
+                    mgr.session_factory,
+                    settings=settings,
+                    provider=anchor_provider,
+                    batch_size=5,
+                )
+                if processed or anchored:
+                    logger.info(
+                        "Worker cycle processed_webhooks=%d anchored_checkpoints=%d",
+                        processed,
+                        anchored,
+                    )
                 await sec_store.set_worker_heartbeat(worker_id, ttl_seconds=30)
             except Exception as exc:
-                logger.error("Outbox worker cycle error: %s", type(exc).__name__)
+                logger.error("Worker cycle error: %s", type(exc).__name__)
             try:
                 await asyncio.wait_for(stop_event.wait(), timeout=1.0)
             except asyncio.TimeoutError:
                 pass
     finally:
-        logger.info("Outbox worker shutting down id=%s", worker_id)
+        logger.info("Worker shutting down id=%s", worker_id)
+        await anchor_provider.aclose()
         await sec_store.shutdown()
         await mgr.dispose()
 

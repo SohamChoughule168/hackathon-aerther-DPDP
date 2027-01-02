@@ -306,12 +306,27 @@ export interface AIProviderHealthResponse {
 export interface AuditHashRoot {
   root_id: string;
   anchor_scope: "PER_USER" | "GLOBAL_MERKLE";
+  checkpoint_seq?: number | null;
   max_user_chain_seq: number;
   merkle_or_chain_root: string;
+  merkle_construction_version?: string;
+  manifest_sha256?: string | null;
+  prev_checkpoint_hash?: string | null;
+  from_global_seq?: number | null;
+  to_global_seq?: number | null;
   event_count: number;
   ed25519_anchor_signature: string;
   key_id: string;
   external_anchor_ref: string | null;
+  anchor_mode?: string;
+  provider_name?: string;
+  object_key?: string | null;
+  object_generation?: string | null;
+  retention_mode?: string | null;
+  retention_expires_at?: string | null;
+  external_worm_verified?: boolean;
+  worm_retention_verified?: boolean;
+  last_error_code?: string | null;
   anchored_at: string;
 }
 
@@ -319,6 +334,11 @@ export interface AuditTimelineItem {
   audit_event_id: string;
   user_id: string;
   user_chain_seq: number;
+  global_seq?: number | null;
+  checkpoint_id?: string | null;
+  checkpoint_seq?: number | null;
+  anchor_status?: string;
+  external_worm_verified?: boolean;
   fiduciary_slug: string;
   user_consent_id: string;
   transferee_fiduciary_slug: string | null;
@@ -358,8 +378,77 @@ export interface ReceiptVerificationResponse {
   signature_valid: boolean;
   hash_chain_valid: boolean;
   anchor_verified: boolean;
+  anchor_status?: string;
+  external_worm_verified?: boolean;
+  worm_retention_verified?: boolean;
   verified_at: string;
   scope_notice: string;
+}
+
+export interface ChainVerificationResponse {
+  user_id: string;
+  chain_valid: boolean;
+  event_count: number;
+  latest_chain_seq: number;
+  latest_event_hash: string | null;
+  anchor_verified: boolean;
+  anchor_status?: string;
+  external_worm_verified?: boolean;
+  worm_retention_verified?: boolean;
+  latest_root: AuditHashRoot | null;
+  verified_at: string;
+  scope_notice: string;
+}
+
+export interface MerkleProofBundle {
+  audit_event_id: string;
+  checkpoint_id: string;
+  checkpoint_seq: number | null;
+  user_id: string;
+  user_chain_seq: number;
+  global_seq: number;
+  event_hash: string;
+  leaf_index: number;
+  total_leaves: number;
+  leaf_hash: string;
+  merkle_root: string;
+  merkle_construction_version: string;
+  proof_steps: Array<{ position: "left" | "right"; sibling_hash: string }>;
+  merkle_proof_valid: boolean;
+  signature_valid: boolean;
+  key_id: string;
+  public_key_b64: string;
+  signature_b64: string;
+  manifest?: Record<string, unknown> | null;
+  manifest_sha256?: string | null;
+  anchor_status: string;
+  external_worm_verified: boolean;
+  worm_retention_verified: boolean;
+  provider_name: string;
+  bucket_name?: string | null;
+  object_key?: string | null;
+  object_generation?: string | null;
+  retention_mode?: string | null;
+  retention_expires_at?: string | null;
+  external_anchor_ref?: string | null;
+}
+
+export interface AnchorHealthResponse {
+  provider_name: string;
+  environment: string;
+  region: string;
+  require_locked_retention: boolean;
+  min_retention_days: number;
+  external_worm_configured: boolean;
+  config_valid: boolean;
+  validation_error: string | null;
+  active_key_id: string;
+  signer_trust_level: string;
+  latest_checkpoint_seq: number;
+  pending_count: number;
+  failed_count: number;
+  verified_external_count: number;
+  simulated_count: number;
 }
 
 export interface ErrorEnvelope {

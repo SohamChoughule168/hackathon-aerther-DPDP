@@ -103,6 +103,7 @@ async def api_env(tmp_path: Path, monkeypatch):
         base_url="http://testserver",
     ) as client:
         yield {
+            "app": main_mod.app,
             "client": client,
             "sim_app": sim_app,
             "sim_transport": sim_transport,
