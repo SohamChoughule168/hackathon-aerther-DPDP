@@ -411,12 +411,19 @@ def verify_export_bundle(
             errors.append("Proof total_leaves does not match signed manifest covered_event_count")
             continue
 
+        proof_claimed_root = proof_entry.get("merkle_root")
+        manifest_root = str(manifest_body.get("merkle_root", ""))
+        if proof_claimed_root is not None and str(proof_claimed_root) != manifest_root:
+            merkle_valid = False
+            errors.append("Proof bundle merkle_root does not match signed manifest merkle_root")
+            continue
+
         ok = verify_inclusion_proof(
             leaf_hash=recomputed_leaf,
             leaf_index=int(proof_entry.get("leaf_index", -1)),
             total_leaves=total_leaves,
             proof_steps=list(proof_entry.get("proof_steps") or []),
-            expected_root=str(manifest_body.get("merkle_root", "")),
+            expected_root=manifest_root,
         )
         if not ok:
             merkle_valid = False
@@ -597,6 +604,10 @@ def main(argv: list[str] | None = None) -> int:
     if args.manifest and args.proof:
         m_obj = json.loads(args.manifest.read_text(encoding="utf-8"))
         p_obj = json.loads(args.proof.read_text(encoding="utf-8"))
+        if "manifest_sha256" not in m_obj and "manifest_sha256" in p_obj:
+            m_obj["manifest_sha256"] = p_obj["manifest_sha256"]
+        if "signature_b64" not in m_obj and "signature_b64" in p_obj:
+            m_obj["signature_b64"] = p_obj["signature_b64"]
         pub_key = args.public_key or p_obj.get("public_key_b64", "")
         synthetic_bundle = {
             "receipt_public_keys": {str(m_obj.get("key_id", args.key_id)): pub_key},
