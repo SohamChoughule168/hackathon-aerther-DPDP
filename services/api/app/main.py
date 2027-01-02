@@ -20,6 +20,7 @@ from app.db.models import Base
 from app.db.seed import seed_demo_data
 from app.db.session import get_db_manager, sync_sqlite_append_only_triggers
 from app.modules.admin.router import router as admin_router
+from app.modules.ai_scanner.providers import get_ai_registry
 from app.modules.ai_scanner.router import router as ai_router
 from app.modules.audit.router import router as audit_router
 from app.modules.auth.router import router as auth_router
@@ -49,6 +50,7 @@ async def lifespan(_app: FastAPI):
     logger.info("Consent Manager API started env=%s sqlite=%s", settings.app_env, settings.is_sqlite)
     yield
     logger.info("Consent Manager API shutting down gracefully")
+    await get_ai_registry().aclose()
     await sec_store.shutdown()
     await mgr.dispose()
 

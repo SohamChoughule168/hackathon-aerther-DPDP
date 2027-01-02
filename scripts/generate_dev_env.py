@@ -80,11 +80,19 @@ def main() -> int:
         "ADMIN_DEMO_USERNAME=dpo_admin",
         f"ADMIN_DEMO_PASSWORD={admin_pw}",
         "",
+        "AI_PROVIDER=synthetic",
+        "GEMINI_ENABLED=false",
+        "GEMINI_CITIZEN_WORKFLOW_APPROVED=false",
         "GEMINI_API_KEY=",
-        "GEMINI_MODEL_ID=gemini-2.5-flash",
+        "GEMINI_MODEL_ID=gemini-3.8-flash",
         "GEMINI_TIER_MODE=hackathon_synthetic_demo",
         "AI_DPA_VERIFIED=false",
         "OCR_PII_MASKING_ENABLED=true",
+        "AI_REQUEST_TIMEOUT_SECONDS=15.0",
+        "AI_MAX_RETRIES=2",
+        "AI_CONCURRENCY_LIMIT=4",
+        "AI_CIRCUIT_BREAKER_THRESHOLD=3",
+        "AI_CIRCUIT_BREAKER_COOLDOWN_SECONDS=60.0",
     ]
     env_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
     print(f"Generated fresh .env at {env_file} (gitignored). Admin password: {admin_pw}")

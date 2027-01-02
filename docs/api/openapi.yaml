@@ -255,10 +255,25 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorEnvelope"
 
+  /api/notice/provider-status:
+    get:
+      tags: [AI Notice Scanner]
+      summary: Screen 3 — Non-secret backend AI provider availability, policy gate & circuit state
+      security: [{ citizenCookieAuth: [] }, { citizenBearerAuth: [] }]
+      responses:
+        "200":
+          description: Current backend AI provider status and blocking reasons (never exposes secrets)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AIProviderHealthResponse"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+
   /api/notice/analyze:
     post:
       tags: [AI Notice Scanner]
-      summary: Screen 3 — Multimodal Gemini analysis of uploaded privacy notice or pasted text (non-mutating)
+      summary: Screen 3 — Provider-gated analysis of uploaded privacy notice or pasted text (non-mutating)
       security: [{ citizenCookieAuth: [] }, { citizenBearerAuth: [] }]
       requestBody:
         required: true
@@ -282,6 +297,7 @@ paths:
           application/json:
             schema:
               type: object
+              additionalProperties: false
               properties:
                 notice_text:
                   type: string
@@ -304,6 +320,12 @@ paths:
           $ref: "#/components/responses/UnsupportedMediaError"
         "429":
           $ref: "#/components/responses/RateLimitError"
+        "502":
+          $ref: "#/components/responses/ErrorResponseGeneric"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailableError"
+        "504":
+          $ref: "#/components/responses/ErrorResponseGeneric"
 
   /api/notice/analyses/{user_id}:
     get:
@@ -835,6 +857,18 @@ components:
         application/json:
           schema:
             $ref: "#/components/schemas/ErrorEnvelope"
+    ServiceUnavailableError:
+      description: Fail-closed privacy/policy gate or external AI circuit breaker active
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorEnvelope"
+    ErrorResponseGeneric:
+      description: Upstream AI provider validation or gateway timeout error
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorEnvelope"
 
   schemas:
     LanguageCode:
@@ -1114,9 +1148,14 @@ components:
       required: [analysis_id, output_lang, pii_redacted, redacted_entity_count, extracted_data_categories, declared_purposes, detected_issues, overall_risk_score, requires_human_review, reviewable_draft_card, mutated_consents, disclaimer]
       properties:
         analysis_id: { type: string, format: uuid }
+        source_type: { type: string }
+        provider_mode: { type: string }
+        model_id: { type: string }
+        provider_status_note: { type: [string, "null"] }
         output_lang: { $ref: "#/components/schemas/LanguageCode" }
         pii_redacted: { type: boolean }
         redacted_entity_count: { type: integer }
+        prompt_injection_flagged: { type: boolean }
         extracted_data_categories:
           type: array
           items:
@@ -1133,13 +1172,21 @@ components:
               purpose: { type: string }
               is_mandatory: { type: boolean }
               evidence_quote: { type: string }
+        preselected_consent_detected: { type: boolean }
+        bundled_consent_detected: { type: boolean }
+        excessive_collection_detected: { type: boolean }
         detected_issues:
           type: array
           items: { $ref: "#/components/schemas/NoticeIssue" }
-        overall_risk_score: { type: number, minimum: 0.0, maximum: 1.0 }
+        overall_risk_score: { type: integer, minimum: 0, maximum: 100 }
         requires_human_review: { type: boolean }
         human_review_reason: { type: [string, "null"] }
+        confidence_limitations: { type: string }
         localized_plain_summary: { type: string }
+        analysis_latency_ms: { type: [number, "null"] }
+        token_usage:
+          type: [object, "null"]
+          additionalProperties: { type: integer }
         reviewable_draft_card:
           type: object
           properties:
@@ -1147,6 +1194,26 @@ components:
             suggested_actions: { type: array, items: { type: string } }
         mutated_consents: { type: boolean, const: false }
         disclaimer: { type: string }
+
+    AIProviderHealthResponse:
+      type: object
+      required: [active_provider, provider_mode, external_provider_enabled, citizen_workflow_approved, live_gemini_eligible, status, blocking_reasons, model_id, circuit_state, ocr_masking_enabled, ai_dpa_verified, gemini_tier_mode, terms_restriction_summary]
+      properties:
+        active_provider: { type: string, enum: [synthetic, gemini] }
+        provider_mode: { type: string }
+        external_provider_enabled: { type: boolean }
+        citizen_workflow_approved: { type: boolean }
+        live_gemini_eligible: { type: boolean }
+        status: { type: string, enum: [SYNTHETIC_DEMO_READY, LIVE_READY, POLICY_RESTRICTED, CIRCUIT_OPEN, DEGRADED, UNCONFIGURED] }
+        blocking_reasons:
+          type: array
+          items: { type: string }
+        model_id: { type: string }
+        circuit_state: { type: string, enum: [CLOSED, OPEN, HALF_OPEN] }
+        ocr_masking_enabled: { type: boolean }
+        ai_dpa_verified: { type: boolean }
+        gemini_tier_mode: { type: string }
+        terms_restriction_summary: { type: string }
 
     AuditTimelineItem:
       type: object

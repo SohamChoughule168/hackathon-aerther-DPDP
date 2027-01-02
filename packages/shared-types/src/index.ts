@@ -247,6 +247,7 @@ export interface NoticeAnalysisResponse {
   source_type?: string;
   provider_mode?: string;
   model_id?: string;
+  provider_status_note?: string | null;
   output_lang: LanguageCode;
   pii_redacted: boolean;
   redacted_entity_count: number;
@@ -261,17 +262,45 @@ export interface NoticeAnalysisResponse {
     is_mandatory: boolean;
     evidence_quote: string;
   }>;
+  preselected_consent_detected?: boolean;
+  bundled_consent_detected?: boolean;
+  excessive_collection_detected?: boolean;
   detected_issues: NoticeIssue[];
   overall_risk_score: number;
   requires_human_review: boolean;
   human_review_reason: string | null;
+  confidence_limitations?: string;
   localized_plain_summary: string;
+  analysis_latency_ms?: number | null;
+  token_usage?: Record<string, number> | null;
   reviewable_draft_card: {
     status: "DRAFT_REVIEW_ONLY";
     suggested_actions: string[];
   };
   mutated_consents: false;
   disclaimer: string;
+}
+
+export interface AIProviderHealthResponse {
+  active_provider: "synthetic" | "gemini";
+  provider_mode: string;
+  external_provider_enabled: boolean;
+  citizen_workflow_approved: boolean;
+  live_gemini_eligible: boolean;
+  status:
+    | "SYNTHETIC_DEMO_READY"
+    | "LIVE_READY"
+    | "POLICY_RESTRICTED"
+    | "CIRCUIT_OPEN"
+    | "DEGRADED"
+    | "UNCONFIGURED";
+  blocking_reasons: string[];
+  model_id: string;
+  circuit_state: "CLOSED" | "OPEN" | "HALF_OPEN";
+  ocr_masking_enabled: boolean;
+  ai_dpa_verified: boolean;
+  gemini_tier_mode: string;
+  terms_restriction_summary: string;
 }
 
 export interface AuditHashRoot {

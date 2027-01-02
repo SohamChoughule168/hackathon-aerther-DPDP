@@ -30,6 +30,7 @@ from app.db.models import (
 )
 from app.db.seed import seed_demo_data
 from app.db.session import get_db_manager
+from app.modules.ai_scanner.providers import get_ai_registry
 from app.modules.webhooks.service import dispatch_single_delivery
 from app.schemas import (
     AdminLoginRequest,
@@ -160,12 +161,22 @@ async def get_admin_fiduciaries_health(
                 "keys": fid_keys,
             }
         )
+    ai_health = get_ai_registry().get_health(settings)
     return {
         "is_simulated_environment": True,
         "ai_privacy_gate": {
-            "gemini_tier_mode": settings.gemini_tier_mode,
-            "ai_dpa_verified": settings.ai_dpa_verified,
-            "ocr_pii_masking_enabled": settings.ocr_pii_masking_enabled,
+            "active_provider": ai_health.active_provider,
+            "provider_mode": ai_health.provider_mode,
+            "provider_status": ai_health.status,
+            "gemini_enabled": ai_health.external_provider_enabled,
+            "gemini_citizen_workflow_approved": ai_health.citizen_workflow_approved,
+            "live_gemini_eligible": ai_health.live_gemini_eligible,
+            "gemini_tier_mode": ai_health.gemini_tier_mode,
+            "ai_dpa_verified": ai_health.ai_dpa_verified,
+            "ocr_pii_masking_enabled": ai_health.ocr_masking_enabled,
+            "circuit_state": ai_health.circuit_state,
+            "model_id": ai_health.model_id,
+            "blocking_reasons": ai_health.blocking_reasons,
         },
         "fiduciaries": summary,
     }

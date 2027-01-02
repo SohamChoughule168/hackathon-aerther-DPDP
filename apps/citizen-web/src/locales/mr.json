@@ -102,7 +102,18 @@
     "interpretationTitle": "एआय विश्लेषण",
     "recommendationTitle": "नागरिकासाठी सल्ला",
     "categoriesHeading": "मागितलेल्या डेटा श्रेणी",
-    "issuesHeading": "आढळलेले गोपनीयता धोके"
+    "issuesHeading": "आढळलेले गोपनीयता धोके",
+    "providerCardTitle": "एआय इंजिन आणि गोपनीयता धोरण स्थिती",
+    "providerModeSynthetic": "सक्रिय इंजिन: सिंथेटिक डेमो मोड (ऑफलाइन नमुने)",
+    "providerModeLive": "सक्रिय इंजिन: धोरण-मंजूर लाइव्ह जेमिनी एपीआय",
+    "providerModeBlocked": "सक्रिय इंजिन: बाह्य जेमिनी बंद (फेल-क्लोज्ड धोरण सुरक्षा)",
+    "externalDisabledText": "जेमिनी अटी (१८ वर्षांखालील वापर निर्बंध) आणि असत्यापित DPA मुळे नागरिक अपलोडसाठी बाह्य जेमिनी बंद आहे.",
+    "externalEnabledText": "रॅममधील PII मास्किंगनंतर मंजूर बॅकएंड धोरणानुसार बाह्य जेमिनी कार्यरत आहे.",
+    "piiMaskingOn": "OCR PII मास्किंग सुरक्षा: सक्रिय",
+    "piiMaskingOff": "OCR PII मास्किंग सुरक्षा: निष्क्रिय (प्रतिमा अपलोड सुरक्षितपणे अवरोधित)",
+    "resultProviderLabel": "विश्लेषण स्रोत:",
+    "resultPiiLabel": "PII संरक्षण:",
+    "limitationsTitle": "मर्यादा आणि विश्वास पातळी"
   },
   "screen4": {
     "heading": "संमती इतिहास आणि पडताळणीयोग्य निर्यात",

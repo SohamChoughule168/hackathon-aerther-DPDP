@@ -68,9 +68,11 @@ async def api_env(tmp_path: Path, monkeypatch):
     from app.db.models import Base
     from app.db.seed import seed_demo_data
     from app.db.session import DatabaseManager, reset_db_manager, sync_sqlite_append_only_triggers
+    from app.modules.ai_scanner.providers import get_ai_registry
     from app.modules.webhooks.service import set_default_http_transport
 
     get_settings.cache_clear()
+    get_ai_registry().circuit_breaker.reset()
     settings = get_settings()
 
     sim_app, sim_engine, ensure_sim_tables = _load_simulator_app(sim_db)
@@ -110,6 +112,8 @@ async def api_env(tmp_path: Path, monkeypatch):
             "api_db": api_db,
         }
 
+    await get_ai_registry().aclose()
+    get_ai_registry().circuit_breaker.reset()
     set_default_http_transport(None)
     await store.shutdown()
     await mgr.dispose()

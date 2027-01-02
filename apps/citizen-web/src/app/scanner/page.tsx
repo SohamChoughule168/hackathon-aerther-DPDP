@@ -1,11 +1,12 @@
 "use client";
 
 import React from "react";
-import { AlertTriangle, FileUp, ShieldAlert, ShieldCheck, Sparkles } from "lucide-react";
-import type { LanguageCode, NoticeAnalysisResponse } from "@aether/shared-types";
+import { AlertTriangle, Cpu, FileUp, Lock, ShieldAlert, ShieldCheck, Sparkles } from "lucide-react";
+import type { AIProviderHealthResponse, LanguageCode, NoticeAnalysisResponse } from "@aether/shared-types";
 import { DemoLoginGate } from "@/components/AppShell";
 import {
   ApiError,
+  fetchAIProviderStatus,
   postAnalyzeNoticeFile,
   postAnalyzeNoticeJson,
   useCitizenSession,
@@ -20,12 +21,28 @@ export default function ScannerPage() {
   const [noticeText, setNoticeText] = React.useState("");
   const [selectedFile, setSelectedFile] = React.useState<File | null>(null);
   const [result, setResult] = React.useState<NoticeAnalysisResponse | null>(null);
+  const [providerStatus, setProviderStatus] = React.useState<AIProviderHealthResponse | null>(null);
   const [busy, setBusy] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
 
   React.useEffect(() => {
     setOutputLang(lang);
   }, [lang]);
+
+  React.useEffect(() => {
+    if (!session) return;
+    let active = true;
+    fetchAIProviderStatus()
+      .then((res) => {
+        if (active) setProviderStatus(res);
+      })
+      .catch(() => {
+        if (active) setProviderStatus(null);
+      });
+    return () => {
+      active = false;
+    };
+  }, [session]);
 
   const runPreset = async (preset: "telecom_signup_dark_patterns" | "transit_app_excessive_gps") => {
     setBusy(true);
@@ -62,6 +79,8 @@ export default function ScannerPage() {
   if (loadingSession) return <p className="py-10 text-center text-sm">{t.common.loading}</p>;
   if (!session) return <DemoLoginGate />;
 
+  const isLiveEligible = Boolean(providerStatus?.live_gemini_eligible && providerStatus.status === "LIVE_READY");
+
   return (
     <div className="space-y-6">
       <div>
@@ -70,6 +89,54 @@ export default function ScannerPage() {
         </h1>
         <p className="mt-1 max-w-3xl text-sm text-slate-700">{t.screen3.subheading}</p>
       </div>
+
+      {/* Live Backend Provider & Policy Gate Status (never fakes live Gemini) */}
+      <section
+        aria-label={t.screen3.providerCardTitle}
+        data-testid="ai-provider-status-card"
+        className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2 text-xs font-bold text-[#0F2942]">
+            <Cpu className="h-4 w-4 text-blue-700" aria-hidden="true" />
+            <span>
+              {isLiveEligible
+                ? t.screen3.providerModeLive
+                : providerStatus?.status === "SYNTHETIC_DEMO_READY"
+                  ? t.screen3.providerModeSynthetic
+                  : t.screen3.providerModeBlocked}
+            </span>
+          </div>
+          <div className="flex flex-wrap gap-2 text-[11px] font-semibold">
+            <span
+              className={`rounded-full px-2.5 py-0.5 ${
+                isLiveEligible ? "bg-emerald-100 text-emerald-950" : "bg-slate-100 text-slate-900"
+              }`}
+            >
+              External AI: {isLiveEligible ? `ENABLED (${providerStatus?.model_id})` : "DISABLED"}
+            </span>
+            <span
+              className={`rounded-full px-2.5 py-0.5 ${
+                providerStatus?.ocr_masking_enabled
+                  ? "bg-emerald-100 text-emerald-950"
+                  : "bg-amber-100 text-amber-950"
+              }`}
+            >
+              {providerStatus?.ocr_masking_enabled ? t.screen3.piiMaskingOn : t.screen3.piiMaskingOff}
+            </span>
+          </div>
+        </div>
+        <p className="mt-2 flex items-start gap-2 text-xs text-slate-700">
+          {isLiveEligible ? (
+            <ShieldCheck className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-700" aria-hidden="true" />
+          ) : (
+            <Lock className="mt-0.5 h-3.5 w-3.5 shrink-0 text-slate-600" aria-hidden="true" />
+          )}
+          <span>
+            {isLiveEligible ? t.screen3.externalEnabledText : t.screen3.externalDisabledText}
+          </span>
+        </p>
+      </section>
 
       <div className="flex items-start gap-2.5 rounded-xl border border-blue-200 bg-blue-50 p-3.5 text-xs text-blue-950">
         <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
@@ -173,6 +240,33 @@ export default function ScannerPage() {
               </span>
             </div>
 
+            <div className="mt-3 flex flex-wrap gap-2 text-xs text-slate-700">
+              <span className="rounded bg-slate-100 px-2 py-0.5 font-medium">
+                {t.screen3.resultProviderLabel} {result.provider_mode || "synthetic_demo_offline"} ({result.model_id || "synthetic-fixture"})
+              </span>
+              <span className="rounded bg-slate-100 px-2 py-0.5 font-medium">
+                {t.screen3.resultPiiLabel}{" "}
+                {result.pii_redacted
+                  ? `Masked ${result.redacted_entity_count} items before AI`
+                  : "0 raw PII detected/transmitted"}
+              </span>
+              {result.preselected_consent_detected ? (
+                <span className="rounded bg-red-100 px-2 py-0.5 font-semibold text-red-900">
+                  Pre-selected Consent Detected
+                </span>
+              ) : null}
+              {result.bundled_consent_detected ? (
+                <span className="rounded bg-red-100 px-2 py-0.5 font-semibold text-red-900">
+                  Bundled Consent Detected
+                </span>
+              ) : null}
+              {result.excessive_collection_detected ? (
+                <span className="rounded bg-red-100 px-2 py-0.5 font-semibold text-red-900">
+                  Excessive Data Requested
+                </span>
+              ) : null}
+            </div>
+
             {result.prompt_injection_flagged ? (
               <div className="mt-3 flex items-center gap-2 rounded-xl border border-red-300 bg-red-50 p-3 text-xs font-semibold text-red-900">
                 <ShieldAlert className="h-4 w-4 shrink-0" aria-hidden="true" />
@@ -192,7 +286,12 @@ export default function ScannerPage() {
             <p className="mt-4 rounded-xl bg-slate-50 p-4 text-sm leading-relaxed text-slate-900">
               {result.localized_plain_summary}
             </p>
-            <p className="mt-2 text-xs text-slate-600">{result.disclaimer}</p>
+            {result.confidence_limitations ? (
+              <p className="mt-2 text-xs text-slate-700">
+                <strong>{t.screen3.limitationsTitle}:</strong> {result.confidence_limitations}
+              </p>
+            ) : null}
+            <p className="mt-1 text-xs text-slate-600">{result.disclaimer}</p>
           </div>
 
           {/* Evidence vs Interpretation Cards */}

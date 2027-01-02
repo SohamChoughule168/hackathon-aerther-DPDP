@@ -102,7 +102,18 @@
     "interpretationTitle": "AI Interpretation",
     "recommendationTitle": "Recommended Citizen Action",
     "categoriesHeading": "Extracted Data Categories",
-    "issuesHeading": "Detected Consent Risks"
+    "issuesHeading": "Detected Consent Risks",
+    "providerCardTitle": "AI Engine & Privacy Policy Status",
+    "providerModeSynthetic": "Active Engine: Synthetic Demo Mode (Offline Curated Fixtures)",
+    "providerModeLive": "Active Engine: Policy-Approved Live Gemini API",
+    "providerModeBlocked": "Active Engine: External Gemini Disabled (Fail-Closed Policy Gate)",
+    "externalDisabledText": "External Gemini is disabled for general citizen uploads under Gemini Terms (<18 & consumer gate) and/or unverified DPA tier.",
+    "externalEnabledText": "External Gemini enabled on approved backend policy/DPA tier after RAM PII redaction.",
+    "piiMaskingOn": "OCR PII Masking Guard: Active",
+    "piiMaskingOff": "OCR PII Masking Guard: Inactive (Image uploads blocked fail-closed)",
+    "resultProviderLabel": "Analysis Source:",
+    "resultPiiLabel": "PII Redaction:",
+    "limitationsTitle": "Confidence & Scope Limitations"
   },
   "screen4": {
     "heading": "Consent History & Verifiable Export",

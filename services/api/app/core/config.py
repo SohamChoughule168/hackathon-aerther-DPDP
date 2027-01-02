@@ -5,7 +5,7 @@ import base64
 import json
 from functools import lru_cache
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.serialization import (
@@ -94,16 +94,35 @@ class Settings(BaseSettings):
     admin_viewer_username: str = "dpo_viewer"
     admin_viewer_password: str = "AetherDemoViewer!2027"
 
+    # --- AI Document Intelligence & Provider Policy Gate (Backend Only) ---
+    ai_provider: Literal["synthetic", "gemini"] = "synthetic"
+    gemini_enabled: bool = False
+    gemini_citizen_workflow_approved: bool = False
     gemini_api_key: str = ""
-    gemini_model_id: str = "gemini-2.5-flash"
+    gemini_model_id: str = "gemini-3.8-flash"
     gemini_tier_mode: str = "hackathon_synthetic_demo"
     ai_dpa_verified: bool = False
     ocr_pii_masking_enabled: bool = False
+    ai_request_timeout_seconds: float = 15.0
+    ai_max_retries: int = 2
+    ai_concurrency_limit: int = 4
+    ai_circuit_breaker_threshold: int = 3
+    ai_circuit_breaker_cooldown_seconds: float = 60.0
 
     inline_outbox_dispatch: bool = True
     webhook_timestamp_tolerance_seconds: int = 300
     rate_limit_rpm_citizen: int = 120
     rate_limit_rpm_ai: int = 20
+
+    @field_validator("ai_provider", mode="before")
+    @classmethod
+    def _normalize_ai_provider(cls, value: Any) -> str:
+        raw = str(value or "synthetic").strip().lower()
+        if raw not in {"synthetic", "gemini"}:
+            raise ValueError(
+                f"Unsupported AI_PROVIDER '{raw}'; allowed values: 'synthetic', 'gemini'."
+            )
+        return raw
 
     @field_validator("database_url", mode="before")
     @classmethod

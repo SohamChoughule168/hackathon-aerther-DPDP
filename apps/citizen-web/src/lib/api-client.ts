@@ -2,6 +2,7 @@
 
 import React, { createContext, useCallback, useContext, useEffect, useState } from "react";
 import type {
+  AIProviderHealthResponse,
   AuditHashRoot,
   AuditHistoryResponse,
   CitizenSession,
@@ -284,6 +285,10 @@ export async function fetchVerifyChain(userId: string) {
     verified_at: string;
     scope_notice: string;
   }>(`/api/audit/verify-chain/${userId}`);
+}
+
+export async function fetchAIProviderStatus(): Promise<AIProviderHealthResponse> {
+  return apiFetch<AIProviderHealthResponse>("/api/notice/provider-status");
 }
 
 export async function fetchNoticeRecord(

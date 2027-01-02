@@ -4,7 +4,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 LanguageCode = Literal["en", "hi", "mr"]
@@ -317,6 +317,7 @@ class NoticeIssue(BaseModel):
 
 
 class NoticeJsonAnalyzeRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     notice_text: str | None = Field(default=None, max_length=30000)
     output_lang: LanguageCode = "en"
     sample_preset: Literal[
@@ -329,21 +330,51 @@ class NoticeAnalysisResponse(BaseModel):
     source_type: str
     provider_mode: str
     model_id: str
+    provider_status_note: str | None = None
     output_lang: LanguageCode
     pii_redacted: bool
     redacted_entity_count: int
     prompt_injection_flagged: bool
     extracted_data_categories: list[ExtractedDataCategory]
     declared_purposes: list[DeclaredPurposeItem]
+    preselected_consent_detected: bool = False
+    bundled_consent_detected: bool = False
+    excessive_collection_detected: bool = False
     detected_issues: list[NoticeIssue]
     overall_risk_score: int = Field(ge=0, le=100)
     requires_human_review: bool
     human_review_reason: str | None = None
+    confidence_limitations: str = ""
     localized_plain_summary: str
+    analysis_latency_ms: float | None = None
+    token_usage: dict[str, int] | None = None
     reviewable_draft_card: dict[str, Any]
     mutated_consents: Literal[False] = False
     disclaimer: str
     created_at: datetime
+
+
+class AIProviderHealthResponse(BaseModel):
+    active_provider: Literal["synthetic", "gemini"]
+    provider_mode: str
+    external_provider_enabled: bool
+    citizen_workflow_approved: bool
+    live_gemini_eligible: bool
+    status: Literal[
+        "SYNTHETIC_DEMO_READY",
+        "LIVE_READY",
+        "POLICY_RESTRICTED",
+        "CIRCUIT_OPEN",
+        "DEGRADED",
+        "UNCONFIGURED",
+    ]
+    blocking_reasons: list[str]
+    model_id: str
+    circuit_state: Literal["CLOSED", "OPEN", "HALF_OPEN"]
+    ocr_masking_enabled: bool
+    ai_dpa_verified: bool
+    gemini_tier_mode: str
+    terms_restriction_summary: str
 
 
 class AuditTimelineItem(BaseModel):

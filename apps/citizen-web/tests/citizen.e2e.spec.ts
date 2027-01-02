@@ -71,11 +71,13 @@ test.describe("AETHER '27 Citizen Consent Manager End-to-End", () => {
     // 4. Screen 3: AI Notice Scanner in Hindi + Marathi + Fail-Closed guard
     await page.getByRole("link", { name: /AI Notice Scanner/i }).click();
     await expect(page).toHaveURL(/\/scanner/);
+    await expect(page.getByTestId("ai-provider-status-card")).toContainText(/External AI:\s*DISABLED/i);
     await page.getByRole("button", { name: "हिन्दी" }).click();
     await expect(page.getByRole("heading", { name: /एआई गोपनीयता नोटिस/i })).toBeVisible();
     await page.getByRole("button", { name: /सिंथेटिक टेलीकॉम डार्क-पैटर्न नोटिस/i }).click();
     await expect(page.getByText(/केवल समीक्षा ड्राफ्ट/)).toBeVisible();
     await expect(page.getByText("BUNDLED_CONSENT")).toBeVisible();
+    await expect(page.getByText(/synthetic_demo_offline/i)).toBeVisible();
 
     // Switch back to Marathi and test History Screen 4
     await page.getByRole("button", { name: "मराठी" }).click();

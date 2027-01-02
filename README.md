@@ -62,7 +62,7 @@ Screen 2 lists each fiduciary's purposes with their processing basis (`CONSENT` 
 
 ### 3. AI-powered Privacy Notice Scanner
 
-Screen 3 lets citizens upload a privacy notice (PDF/image/text) for AI analysis in English, Hindi, or Marathi. The scanner runs backend-only behind a **fail-closed PII guard**: uploads are bounded to 5 MiB, EXIF is stripped, PDF scripts are rejected, Aadhaar/PAN/phone values are scrubbed to placeholders, and prompt-injection isolation wraps untrusted content. Scans produce `DRAFT_REVIEW_ONLY` cards — they never modify live consent state. If `AI_DPA_VERIFIED=false` or `OCR_PII_MASKING_ENABLED=false` for custom user files, the scanner refuses with `503`.
+Screen 3 lets citizens upload a privacy notice (PDF/image/text) or load curated synthetic fixtures for analysis in English, Hindi, or Marathi. A provider-independent backend registry (`AIProviderRegistry`) isolates `SyntheticAIProvider` (active default) from a policy-gated `GeminiAIProvider` adapter behind `ProviderPolicyGate`, RAM-only 5 MiB bounds, EXIF stripping, PDF script rejection, Latin+Devanagari PII scrubbing, prompt-injection fencing, bounded retries, and a circuit breaker. Scans produce `DRAFT_REVIEW_ONLY` cards — they never modify live consent state. Under the Gemini API Additional Terms (`<18` / consumer client restriction) and unverified DPA status, live external Gemini calls remain disabled (`GEMINI_CITIZEN_WORKFLOW_APPROVED=false`, `GEMINI_ENABLED=false`) by default (`HTTP 503` fail-closed for custom uploads).
 
 ### 4. Consent History and Verifiable Export
 
@@ -141,7 +141,7 @@ flowchart TD
 | **Fiduciary Simulator** | Simulated Reliance/BEST/Tata webhook endpoints with signed ACKs and virtual processing states. |
 | **Signed ACK** | Simulators acknowledge webhooks via distinct inbound `kid` HMAC; Consent Manager verifies before state transition. |
 | **Audit Ledger** | Per-user SHA-256 hash chain, DB triggers blocking UPDATE/DELETE on `audit_events`, signed checkpoint roots in `audit_hash_roots`, Ed25519 receipts, 7-year versioned notices. |
-| **AI Analysis** | Backend-only Gemini multimodal notice analysis behind a fail-closed PII guard (5 MiB cap, EXIF strip, PDF script rejection, Devanagari PII scrub, prompt-injection isolation). |
+| **AI Analysis** | Provider-independent `AIProviderRegistry` (`SyntheticAIProvider` active default + policy-gated `GeminiAIProvider` via `google-genai`), circuit breaker, RAM PII/OCR guard, prompt-injection isolation. See [docs/ai/AI_PROVIDER_SUITABILITY_ASSESSMENT.md](docs/ai/AI_PROVIDER_SUITABILITY_ASSESSMENT.md). |
 
 ---
 
@@ -159,7 +159,7 @@ Only technologies actually implemented or used are listed.
 | Database | PostgreSQL 16 (canonical), SQLite (`aiosqlite`) local-dev fallback |
 | Migrations | Alembic |
 | Cache / nonce store | Redis 7, `fakeredis` memory fallback |
-| AI | Google Gemini (`google-genai`) — backend only, fail-closed |
+| AI | Provider-independent interface (`SyntheticAIProvider` active default; conditional `GeminiAIProvider` via `google-genai`, disabled for ungated citizen uploads) |
 | JWT / crypto | `pyjwt`, `cryptography` (Ed25519), `argon2-cffi`, HMAC-SHA-256 |
 | API validation | OpenAPI 3.1, `openapi-spec-validator`, PyYAML |
 | PDF generation | ReportLab |
@@ -252,12 +252,13 @@ Every consent transition and export is signed with an Ed25519 receipt (`consent_
 
 ### Fail-closed AI document privacy
 
-The AI scanner is fail-closed by default:
+The AI scanner is fail-closed and policy-gated by default:
 - Uploads bounded to 5 MiB; EXIF stripped; PDF scripts rejected.
 - Aadhaar/PAN/phone scrubbed to `[REDACTED_*]` placeholders (Latin + Devanagari).
 - Untrusted content wrapped in `<untrusted_notice_document doc_nonce=...>` prompt-injection isolation.
-- Strict Pydantic/JSON schema parse; output never triggers state transitions (`DRAFT_REVIEW_ONLY`).
-- `503` refusal if `AI_DPA_VERIFIED=false` or `OCR_PII_MASKING_ENABLED=false` for custom user files.
+- Strict Pydantic v2 `GeminiStructuredExtraction` schema validation + output HTML/URL/PII re-scrubbing; output never mutates consent state (`DRAFT_REVIEW_ONLY`).
+- `ProviderPolicyGate` blocks custom external calls with `503` when `OCR_PII_MASKING_ENABLED=false` (images/scanned PDFs), `AI_DPA_VERIFIED=false`, `GEMINI_ENABLED=false`, or `GEMINI_CITIZEN_WORKFLOW_APPROVED=false` (due to Gemini API Additional Terms under-18/consumer client restrictions documented in [docs/ai/AI_PROVIDER_SUITABILITY_ASSESSMENT.md](docs/ai/AI_PROVIDER_SUITABILITY_ASSESSMENT.md)).
+- Reliability isolation via timeouts, bounded jittered retries (only on transient errors), concurrency caps, and a fail-fast circuit breaker (`AIProviderRegistry` in [services/api/app/modules/ai_scanner/providers.py](services/api/app/modules/ai_scanner/providers.py)) — provider outages never impact consent withdrawals or audit exports. See also [docs/ai/AI_PROVIDER_INTEGRATION.md](docs/ai/AI_PROVIDER_INTEGRATION.md), [docs/ai/AI_RELIABILITY_AND_FAILURE_HANDLING.md](docs/ai/AI_RELIABILITY_AND_FAILURE_HANDLING.md), and [docs/security/AI_PROVIDER_DATA_FLOW.md](docs/security/AI_PROVIDER_DATA_FLOW.md).
 
 ### English / Hindi / Marathi localisation
 
@@ -352,7 +353,11 @@ Pop-Location
 | `REDIS_MEMORY_FALLBACK` | Use FakeRedis when no Redis daemon | `true` |
 | `FIDUCIARY_SIMULATOR_BASE_URL` | Simulator base URL | `http://127.0.0.1:8001` |
 | `NEXT_PUBLIC_API_BASE_URL` | Frontend API origin | `http://127.0.0.1:8000` |
+| `AI_PROVIDER` | Backend AI engine (`synthetic` or `gemini`) | `synthetic` |
+| `GEMINI_ENABLED` / `GEMINI_CITIZEN_WORKFLOW_APPROVED` | Explicit Gemini enablement + Terms suitability gate | `false` / `false` |
 | `GEMINI_API_KEY` | Gemini API key (backend only) | *unset / empty in demo* |
+| `GEMINI_MODEL_ID` | Configurable Gemini model ID | `gemini-3.8-flash` |
+| `AI_DPA_VERIFIED` / `OCR_PII_MASKING_ENABLED` | DPA/tier & OCR PII masking fail-closed gates | `false` / `false` (Docker: `true`) |
 | `ADMIN_DEMO_USERNAME` / `ADMIN_DEMO_PASSWORD` | Admin console demo login | `dpo_admin` / *set in `.env`* |
 
 Never commit `.env`. Copy `.env.example` → `.env` and replace `REPLACE_*` placeholders with your own local values. Real credentials must never enter the repository.
@@ -390,11 +395,11 @@ All checks run on Python 3.12.10, Node 26.13.0, and Windows PowerShell (local ch
 
 | Check | Local Host Result | Notes |
 |-------|-------------------|-------|
-| Backend & security Pytest suite (`services/api/tests`) | **18 passed, 3 skipped, 0 failed** | Passed: OpenAPI, migrations/triggers, vertical slice, Sec 7(a), crypto/DLQ, fail-closed Redis/OCR, `/api/ready` & RBAC; Skipped: live PG16/Redis7/Tesseract binaries |
+| Backend & security Pytest suite (`services/api/tests`) | **22 passed, 4 skipped, 0 failed** | Passed: OpenAPI, migrations/triggers, vertical slice, Sec 7(a), crypto/DLQ, provider registry, Gemini SDK retry/circuit-breaker/Terms mocks, fail-closed Redis/OCR, `/api/ready` & RBAC; Skipped: live PG16/Redis7 binaries & opt-in live Gemini |
 | Ruff lint (`services/api` + `services/fiduciary-simulator`) | **passed** | `0` syntax/undefined-name errors |
-| PostgreSQL 16 (`SKIP LOCKED`, role isolation) & live Redis 7 / Tesseract | Explicitly **SKIPPED** on Windows host (`docker`/`psql`/`redis`/`tesseract` absent) | Configured to run automatically in GitHub CI (`postgres-redis-ocr-integration`) & Docker |
-| Citizen & Admin builds (`npm run typecheck`, `npm run build`) | **passed** | `7/7` Citizen routes, `5/5` Admin routes |
-| OpenAPI 3.1 semantic validation (`scripts/validate_openapi.py`) | **passed** | `28` paths, `34` schemas, `47` `$ref`s |
+| PostgreSQL 16 (`SKIP LOCKED`, role isolation) & live Redis 7 / Tesseract | Explicitly **SKIPPED** on Windows host (`docker`/`psql`/`redis`/`tesseract` absent) | Verified green in GitHub CI (`postgres-redis-ocr-integration` & `docker-compose-e2e`) |
+| Citizen & Admin builds (`npm run typecheck`, `npm run build`) | **passed** | `7` Citizen routes (`7/7` build steps), `4` Admin routes (`5/5` build steps) |
+| OpenAPI 3.1 semantic validation (`scripts/validate_openapi.py`) | **passed** | `29` paths, `35` schemas, `50` `$ref`s |
 | Playwright E2E + `@axe-core/playwright` WCAG 2.2 AA | **2 passed** | Live 4-service standalone suite |
 
 ### Test commands
@@ -420,10 +425,10 @@ Pop-Location
 
 ### Environment limitations
 
-- Live PostgreSQL 16 / Redis 7 containers were not executed locally; tests run against SQLite + `FakeRedis` with the same schema/triggers.
-- External Gemini provider was not configured (`GEMINI_API_KEY` unset, `AI_DPA_VERIFIED=false`, `OCR_PII_MASKING_ENABLED=false`) — AI scanner runs in fail-closed demo mode with synthetic presets.
-- Playwright requires the four live services to be running; it is not run in headless CI without service containers.
-- Production external WORM ledger anchoring and Tesseract OCR are not yet validated.
+- Live container parity (PostgreSQL 16 `SKIP LOCKED` + least-privilege roles, Redis 7 AOF persistence/replay, Tesseract OCR `eng+hin+mar`, and 8-container Docker Compose Playwright E2E) is validated via `.github/workflows/ci.yml` on GitHub Actions `ubuntu-latest`; local Windows hosts lacking Docker/PostgreSQL/Redis binaries execute via SQLite + `FakeRedis`.
+- External live Gemini API calls remain disabled by default under the mandatory Terms suitability gate (`GEMINI_CITIZEN_WORKFLOW_APPROVED=false`, `GEMINI_ENABLED=false`, `AI_DPA_VERIFIED=false`, `GEMINI_API_KEY` unset) — AI scanner runs cleanly in offline `synthetic_demo_offline` mode.
+- Playwright requires the four live services to be running (either via `docker compose up` or `scripts/run_live_e2e.ps1`).
+- Production external WORM ledger anchoring beyond local simulated checkpoints remains out of scope for this hackathon prototype.
 
 ---
 
