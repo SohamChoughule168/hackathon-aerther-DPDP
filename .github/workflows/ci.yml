@@ -226,7 +226,16 @@ jobs:
             sleep 2
           done
           curl -sf http://127.0.0.1:8000/api/ready
-          docker compose down -v
+
+      - name: Dump container logs on E2E failure
+        if: failure()
+        run: |
+          docker compose ps -a || true
+          docker compose logs --no-color --tail=120 api outbox-worker fiduciary-simulator citizen-web admin-web || true
+
+      - name: Tear down Docker Compose stack
+        if: always()
+        run: docker compose down -v
 
   gate:
     runs-on: ubuntu-latest

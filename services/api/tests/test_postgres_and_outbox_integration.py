@@ -20,8 +20,9 @@ from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from app.core.config import get_settings
 from app.db.base import utc_now
 from app.db.models import WebhookDelivery
-from app.db.seed import AARAV_ID, seed_demo_data
+from app.db.seed import AARAV_ID, FIDUCIARY_IDS, seed_demo_data
 from app.db.session import DatabaseManager
+from app.modules.audit.service import anchor_user_hash_root, append_audit_event, verify_user_audit_chain
 from app.modules.webhooks.service import claim_due_deliveries
 
 
@@ -106,6 +107,33 @@ async def test_postgres16_role_isolation_triggers_and_concurrent_skip_locked(mon
             alias = (await session.execute(text("SELECT display_alias FROM users WHERE id = :id"), {"id": AARAV_ID})).scalar_one()
             assert before_count == after_count
             assert alias == "Aarav (Demo)"
+
+        # 4b. Verify append_audit_event + verify_user_audit_chain + anchor_user_hash_root work under least-privilege aether_app
+        async with mgr.session_factory() as session:
+            app_ev, _ = await append_audit_event(
+                session,
+                settings=settings,
+                user_id=AARAV_ID,
+                fiduciary_id=FIDUCIARY_IDS["reliance"],
+                consent_id=None,
+                correlation_id=str(uuid.uuid4()),
+                actor_type="CITIZEN",
+                actor_id=AARAV_ID,
+                action="PG_ROLE_APPEND_TEST",
+                prior_state=None,
+                new_state={"verified": True},
+                notice_version_id="44444444-4444-4444-8444-444444444402",
+                notice_snapshot_hash="hash",
+                webhook_status="NOT_APPLICABLE",
+            )
+            await anchor_user_hash_root(session, settings=settings, user_id=AARAV_ID)
+            await session.commit()
+            chain_ok, events, root_ok, _ = await verify_user_audit_chain(
+                session, settings=settings, user_id=AARAV_ID
+            )
+            assert chain_ok is True
+            assert root_ok is True
+            assert any(e.id == app_ev.id for e in events)
 
         # 5. Concurrent SKIP LOCKED worker claim verification across 4 queued outbox items
         async with mgr.session_factory() as session:

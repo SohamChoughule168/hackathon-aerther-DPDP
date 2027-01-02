@@ -86,7 +86,7 @@ async def toggle_consent(
         .where(UserConsent.user_id == uid, ConsentPurpose.id == payload.purpose_id)
     )
     if db.bind and db.bind.dialect.name == "postgresql":
-        stmt = stmt.with_for_update()
+        stmt = stmt.with_for_update(of=UserConsent)
 
     row = (await db.execute(stmt)).first()
     if not row:
