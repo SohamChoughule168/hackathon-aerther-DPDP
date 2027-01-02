@@ -1,7 +1,6 @@
 import type { NextConfig } from "next";
 
 const apiOrigin = process.env.NEXT_PUBLIC_API_BASE_URL || "http://127.0.0.1:8000";
-const internalApi = process.env.INTERNAL_API_BASE_URL || apiOrigin;
 
 const securityHeaders = [
   {
@@ -26,18 +25,6 @@ const securityHeaders = [
 const nextConfig: NextConfig = {
   reactStrictMode: true,
   transpilePackages: ["@aether/shared-types"],
-  async rewrites() {
-    const targetApi =
-      process.env.INTERNAL_API_BASE_URL ||
-      process.env.NEXT_PUBLIC_API_BASE_URL ||
-      "http://127.0.0.1:8000";
-    return [
-      {
-        source: "/api/:path*",
-        destination: `${targetApi.replace(/\/$/, "")}/api/:path*`,
-      },
-    ];
-  },
   async headers() {
     return [
       {
