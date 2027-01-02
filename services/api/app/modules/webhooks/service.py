@@ -235,8 +235,6 @@ async def apply_verified_ack(
             processing_basis=purpose.processing_basis,
         )
 
-    await anchor_user_hash_root(db, settings=settings, user_id=consent.user_id)
-
 
 async def _send_claimed_delivery(
     db: AsyncSession,
@@ -330,6 +328,12 @@ async def _send_claimed_delivery(
         if fresh_del:
             await apply_verified_ack(db, settings=settings, delivery=fresh_del, ack=ack_obj)
             await db.commit()
+            try:
+                await anchor_user_hash_root(db, settings=settings, user_id=consent.user_id)
+                await db.commit()
+            except Exception:
+                # External/checkpoint failure must never roll back a committed consent ACK
+                await db.rollback()
         return fresh_del
 
     await _record_retry_or_dlq(

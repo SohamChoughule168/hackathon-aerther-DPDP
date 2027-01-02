@@ -85,8 +85,10 @@ async def append_audit_event(
     """Append an immutable per-user hash-chained audit event and optional Ed25519 receipt."""
     is_pg = bool(db.bind and db.bind.dialect.name == "postgresql")
     if is_pg:
-        # Lock parent User row to serialize per-user chain_seq without UPDATE on append-only audit_events
-        await db.execute(select(User.id).where(User.id == user_id).with_for_update())
+        # Lock parent User row with FOR NO KEY UPDATE to serialize per-user chain_seq without blocking FK FOR KEY SHARE on child inserts
+        await db.execute(
+            select(User.id).where(User.id == user_id).with_for_update(key_share=True)
+        )
 
     stmt = (
         select(AuditEvent)

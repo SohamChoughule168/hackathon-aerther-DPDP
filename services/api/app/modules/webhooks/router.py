@@ -6,6 +6,7 @@ from sqlalchemy import select
 
 from app.core.deps import DbSessionDep, SecurityStoreDep, SettingsDep
 from app.db.models import WebhookDelivery
+from app.modules.audit.service import anchor_user_hash_root
 from app.modules.webhooks.service import apply_verified_ack, verify_inbound_ack_request
 
 
@@ -51,6 +52,11 @@ async def receive_fiduciary_ack(
         )
     await apply_verified_ack(db, settings=settings, delivery=delivery, ack=ack)
     await db.commit()
+    try:
+        await anchor_user_hash_root(db, settings=settings, user_id=delivery.user_id)
+        await db.commit()
+    except Exception:
+        await db.rollback()
     return {
         "status": "acknowledged",
         "correlation_id": ack.correlation_id,
